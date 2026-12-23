@@ -1,7 +1,7 @@
-import React, { useState, useMemo, useDeferredValue, useCallback } from 'react';
+import React, { useState, useMemo, useDeferredValue, useCallback, useRef, useEffect } from 'react';
 import {
   Wrench, Smartphone, PhoneCall, Plus, Search, Pencil, Trash2,
-  Check, Copy, X, ArrowUpDown, CheckCircle2, Printer,
+  Check, Copy, X, ArrowUpDown, CheckCircle2, Printer, ChevronDown,
   Monitor, PlugZap, BatteryCharging, Mic, LockOpen, Layers,
   Power, Volume2, Camera, Shield, Cpu, Droplets
 } from 'lucide-react';
@@ -151,62 +151,153 @@ interface FaultSelectorProps {
   onToggleFault: (fault: string) => void;
 }
 
-const FaultSelector: React.FC<FaultSelectorProps> = React.memo(({ selectedFaults, onToggleFault }) => (
-  <div className="space-y-2.5">
-    {FAULT_GROUPS.map(group => (
-      <div key={group.title} className="space-y-1">
-        <div className="text-[10px] font-bold text-stone-400 dark:text-stone-500 px-0.5">
-          {group.title}
-        </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {group.items.map(item => {
-            const active = selectedFaults.includes(item.value);
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.value}
-                type="button"
-                onClick={() => onToggleFault(item.value)}
-                className={`px-2.5 py-2 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-1.5 text-right ${
-                  active
-                    ? 'bg-red-700 text-white border-red-700 shadow-xs'
-                    : 'bg-stone-50 dark:bg-stone-800/80 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 hover:border-stone-300 dark:hover:border-stone-600'
-                }`}
-              >
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <Icon
-                    size={13}
-                    className={`shrink-0 ${active ? 'text-white' : 'text-red-700/80 dark:text-red-400'}`}
-                  />
-                  <span className="min-w-0 leading-tight">
-                    <span className="block text-[11px] font-extrabold truncate">{item.label}</span>
-                    {item.hint && (
+const FaultSelector: React.FC<FaultSelectorProps> = React.memo(({ selectedFaults, onToggleFault }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
+    };
+  }, [isOpen]);
+
+  return (
+    <div ref={containerRef} className="space-y-1.5">
+      {/* Dropdown trigger */}
+      <button
+        type="button"
+        onClick={() => setIsOpen(prev => !prev)}
+        aria-expanded={isOpen}
+        className={`w-full bg-stone-50 dark:bg-stone-800/80 border px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+          isOpen
+            ? 'border-red-700 ring-2 ring-red-700/20'
+            : 'border-stone-200 dark:border-stone-700 hover:border-stone-300 dark:hover:border-stone-600'
+        }`}
+      >
+        <span
+          className={`truncate font-bold ${
+            selectedFaults.length > 0
+              ? 'text-stone-900 dark:text-stone-100'
+              : 'text-stone-400 dark:text-stone-500 font-medium'
+          }`}
+        >
+          {selectedFaults.length > 0
+            ? `تم اختيار ${selectedFaults.length} ${selectedFaults.length === 1 ? 'عطل' : 'أعطال'}`
+            : 'اختر نوع العطل (واحد أو أكثر)...'}
+        </span>
+        <ChevronDown
+          size={15}
+          className={`text-stone-500 dark:text-stone-400 shrink-0 transition-transform duration-150 ${
+            isOpen ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {/* Collapsible grouped list */}
+      {isOpen && (
+        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl shadow-md overflow-hidden">
+          <div className="max-h-56 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800">
+            {FAULT_GROUPS.map(group => (
+              <div key={group.title}>
+                <div className="px-3 py-1 bg-stone-100/80 dark:bg-stone-800/90 text-[10px] font-bold text-stone-500 dark:text-stone-400 sticky top-0">
+                  {group.title}
+                </div>
+                {group.items.map(item => {
+                  const active = selectedFaults.includes(item.value);
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => onToggleFault(item.value)}
+                      className={`w-full px-3 py-2 text-right flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-300'
+                          : 'hover:bg-stone-50 dark:hover:bg-stone-800/70 text-stone-800 dark:text-stone-200'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Icon
+                          size={14}
+                          className={`shrink-0 ${
+                            active
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-stone-400 dark:text-stone-500'
+                          }`}
+                        />
+                        <span className="text-xs font-bold truncate">{item.label}</span>
+                        {item.hint && (
+                          <span className="text-[10px] text-stone-400 dark:text-stone-500 truncate">
+                            ({item.hint})
+                          </span>
+                        )}
+                      </span>
                       <span
-                        className={`block text-[9px] truncate ${
-                          active ? 'text-red-100' : 'text-stone-400 dark:text-stone-500'
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                          active
+                            ? 'bg-red-700 border-red-700 text-white'
+                            : 'border-stone-300 dark:border-stone-600'
                         }`}
                       >
-                        {item.hint}
+                        {active && <Check size={11} strokeWidth={3} />}
                       </span>
-                    )}
-                  </span>
-                </span>
-                {active && <Check size={12} className="shrink-0 text-white" />}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    ))}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
 
-    {selectedFaults.length > 0 && (
-      <div className="pt-1.5 border-t border-stone-100 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300">
-        <span className="font-bold text-stone-500 dark:text-stone-400">المختارة: </span>
-        <span className="font-extrabold text-red-800 dark:text-red-300">{selectedFaults.join(' · ')}</span>
-      </div>
-    )}
-  </div>
-));
+          <div className="px-2.5 py-2 border-t border-stone-100 dark:border-stone-800 bg-stone-50 dark:bg-stone-900 flex items-center justify-between gap-2">
+            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-semibold tabular-nums">
+              {selectedFaults.length > 0 ? `${selectedFaults.length} محدد` : 'يمكنك اختيار أكثر من عطل'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsOpen(false)}
+              className="px-3 py-1 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-bold cursor-pointer transition-colors"
+            >
+              تم
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact removable tags for selected faults */}
+      {selectedFaults.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          {selectedFaults.map(fault => (
+            <button
+              key={fault}
+              type="button"
+              onClick={() => onToggleFault(fault)}
+              title="إزالة"
+              className="px-2 py-0.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 text-[11px] font-bold flex items-center gap-1 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer transition-colors"
+            >
+              <span>{fault}</span>
+              <X size={11} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
 
 interface RepairFormProps {
   onAddRepair: (payload: AddRepairPayload) => Promise<RepairTicket | null>;
