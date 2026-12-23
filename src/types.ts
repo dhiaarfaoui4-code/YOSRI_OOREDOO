@@ -125,7 +125,7 @@ export interface ShiftLog {
   notes?: string;
 }
 
-export type RepairStatus = 'in_progress' | 'waiting_parts' | 'ready' | 'delivered';
+export type RepairStatus = 'in_progress' | 'waiting_parts' | 'ready' | 'unrepairable';
 
 export interface RepairTicket {
   id: string;
@@ -138,7 +138,6 @@ export interface RepairTicket {
   estimatedPrice?: number;     // السعر التقديري أو المتفق عليه
   createdAt: string;           // تاريخ الاستلام
   updatedAt: string;           // تاريخ آخر تحديث
-  deliveredAt?: string;        // تاريخ التسليم
   repairIncomeId?: string;     // معرّف عملية التسجيل في الكاسة والمبيعات عند التسليم
 }
 

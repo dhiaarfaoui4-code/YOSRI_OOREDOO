@@ -1,25 +1,51 @@
 import React, { useState, useMemo, useDeferredValue, useCallback } from 'react';
 import {
   Wrench, Smartphone, PhoneCall, Plus, Search, Pencil, Trash2,
-  Check, Copy, X, ArrowUpDown, CheckCircle2, Printer
+  Check, Copy, X, ArrowUpDown, CheckCircle2, Printer,
+  Monitor, PlugZap, BatteryCharging, Mic, LockOpen, Layers,
+  Power, Volume2, Camera, Shield, Cpu, Droplets
 } from 'lucide-react';
 import { RepairTicket, RepairStatus, AppRole } from '../types';
 import { RepairReceiptModal } from './RepairReceiptModal';
 
-export const FAULT_SUGGESTIONS: readonly string[] = [
-  'أفيشار',
-  'كونيكتور',
-  'باتري',
-  'ميكرو',
-  'أف آر بي (FRP)',
-  'بلورة شاشة (Glass)',
-  'باور / بوتون',
-  'سبايكر / صوت',
-  'كاميرا',
-  'فلاش / سوفتوير',
-  'ظهر / كاش',
-  'ماء / رطوبة'
+interface FaultItem {
+  value: string;
+  label: string;
+  hint?: string;
+  icon: React.ComponentType<{ size?: number; className?: string }>;
+}
+
+const FAULT_GROUPS: readonly { title: string; items: readonly FaultItem[] }[] = [
+  {
+    title: 'الأكثر شيوعاً',
+    items: [
+      { value: 'أفيشار', label: 'أفيشار', hint: 'شاشة كاملة', icon: Monitor },
+      { value: 'كونيكتور', label: 'كونيكتور', hint: 'مدخل الشحن', icon: PlugZap },
+      { value: 'باتري', label: 'باتري', hint: 'بطارية', icon: BatteryCharging },
+      { value: 'ميكرو', label: 'ميكرو', hint: 'المايك', icon: Mic },
+      { value: 'أف آر بي (FRP)', label: 'أف آر بي', hint: 'FRP', icon: LockOpen },
+      { value: 'بلورة شاشة (Glass)', label: 'بلورة شاشة', hint: 'Glass', icon: Layers }
+    ]
+  },
+  {
+    title: 'أعطال أخرى',
+    items: [
+      { value: 'باور / بوتون', label: 'باور / بوتون', icon: Power },
+      { value: 'سبايكر / صوت', label: 'سبايكر / صوت', icon: Volume2 },
+      { value: 'كاميرا', label: 'كاميرا', icon: Camera },
+      { value: 'ظهر / كاش', label: 'ظهر / كاش', icon: Shield }
+    ]
+  },
+  {
+    title: 'سوفتوير وطوارئ',
+    items: [
+      { value: 'فلاش / سوفتوير', label: 'فلاش / سوفتوير', icon: Cpu },
+      { value: 'ماء / رطوبة', label: 'ماء / رطوبة', icon: Droplets }
+    ]
+  }
 ];
+
+export const FAULT_SUGGESTIONS: readonly string[] = FAULT_GROUPS.flatMap(g => g.items.map(i => i.value));
 
 const PHONE_MODEL_HINTS: readonly string[] = [
   'Samsung A12', 'Samsung A14', 'Samsung A15', 'Samsung A24', 'Samsung A32', 'Samsung A51', 'Samsung A52', 'Samsung A54',
@@ -43,14 +69,14 @@ const STATUS_META: Record<RepairStatus, { label: string; className: string }> = 
     label: 'جاهز للتسليم',
     className: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
   },
-  delivered: {
-    label: 'تم التسليم',
-    className: 'bg-stone-100 text-stone-500 border-stone-200 dark:bg-stone-800/60 dark:text-stone-400 dark:border-stone-700'
+  unrepairable: {
+    label: 'غير قابل للتصليح',
+    className: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
   }
 };
 
 function normalizeRepairStatus(status?: string): RepairStatus {
-  if (status === 'waiting_parts' || status === 'ready' || status === 'delivered' || status === 'in_progress') {
+  if (status === 'waiting_parts' || status === 'ready' || status === 'unrepairable' || status === 'in_progress') {
     return status;
   }
   return 'in_progress';
@@ -126,25 +152,59 @@ interface FaultSelectorProps {
 }
 
 const FaultSelector: React.FC<FaultSelectorProps> = React.memo(({ selectedFaults, onToggleFault }) => (
-  <div className="flex flex-wrap gap-1.5">
-    {FAULT_SUGGESTIONS.map(fault => {
-      const active = selectedFaults.includes(fault);
-      return (
-        <button
-          key={fault}
-          type="button"
-          onClick={() => onToggleFault(fault)}
-          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center gap-1 ${
-            active
-              ? 'bg-red-700 text-white border-red-700 shadow-xs'
-              : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
-          }`}
-        >
-          {active && <Check size={12} />}
-          <span>{fault}</span>
-        </button>
-      );
-    })}
+  <div className="space-y-2.5">
+    {FAULT_GROUPS.map(group => (
+      <div key={group.title} className="space-y-1">
+        <div className="text-[10px] font-bold text-stone-400 dark:text-stone-500 px-0.5">
+          {group.title}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {group.items.map(item => {
+            const active = selectedFaults.includes(item.value);
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                onClick={() => onToggleFault(item.value)}
+                className={`px-2.5 py-2 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-1.5 text-right ${
+                  active
+                    ? 'bg-red-700 text-white border-red-700 shadow-xs'
+                    : 'bg-stone-50 dark:bg-stone-800/80 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 hover:border-stone-300 dark:hover:border-stone-600'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <Icon
+                    size={13}
+                    className={`shrink-0 ${active ? 'text-white' : 'text-red-700/80 dark:text-red-400'}`}
+                  />
+                  <span className="min-w-0 leading-tight">
+                    <span className="block text-[11px] font-extrabold truncate">{item.label}</span>
+                    {item.hint && (
+                      <span
+                        className={`block text-[9px] truncate ${
+                          active ? 'text-red-100' : 'text-stone-400 dark:text-stone-500'
+                        }`}
+                      >
+                        {item.hint}
+                      </span>
+                    )}
+                  </span>
+                </span>
+                {active && <Check size={12} className="shrink-0 text-white" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    ))}
+
+    {selectedFaults.length > 0 && (
+      <div className="pt-1.5 border-t border-stone-100 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-300">
+        <span className="font-bold text-stone-500 dark:text-stone-400">المختارة: </span>
+        <span className="font-extrabold text-red-800 dark:text-red-300">{selectedFaults.join(' · ')}</span>
+      </div>
+    )}
   </div>
 ));
 
@@ -408,11 +468,7 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
 
   return (
     <div
-      className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
-        ticket.status === 'delivered'
-          ? 'bg-stone-50/70 dark:bg-stone-900/40 border-stone-200/70 dark:border-stone-800 opacity-80'
-          : 'bg-stone-50 dark:bg-stone-800/60 border-stone-200/80 dark:border-stone-700/80 hover:bg-stone-100/70 dark:hover:bg-stone-800'
-      }`}
+      className="p-3.5 rounded-2xl border transition-colors space-y-2.5 bg-stone-50 dark:bg-stone-800/60 border-stone-200/80 dark:border-stone-700/80 hover:bg-stone-100/70 dark:hover:bg-stone-800"
     >
       {/* Top row: Phone model + status selector */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
@@ -464,7 +520,7 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
             )}
             <span aria-hidden="true">·</span>
             <span dir="ltr" className="font-mono text-[10px]">{formatDateTimeTN(ticket.createdAt)}</span>
-            {ticket.status !== 'delivered' && days >= 1 && (
+            {days >= 1 && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className={days >= 5 ? 'text-amber-700 dark:text-amber-400 font-bold' : ''}>
@@ -485,33 +541,25 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
           <option value="in_progress">قيد التصليح</option>
           <option value="waiting_parts">ينتظر قطعة</option>
           <option value="ready">جاهز للتسليم</option>
-          <option value="delivered">تم التسليم</option>
+          <option value="unrepairable">غير قابل للتصليح</option>
         </select>
       </div>
 
       {/* Actions row */}
       <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200/60 dark:border-stone-700/60 flex-wrap">
         <div className="flex items-center gap-1.5">
-          {normalizedStatus !== 'delivered' && (
-            <button
-              type="button"
-              onClick={() => onDeliverClick(ticket)}
-              className="px-3 py-1 rounded-lg text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 shadow-xs"
-            >
-              <CheckCircle2 size={12} />
-              <span>تسليم</span>
-            </button>
-          )}
-          {normalizedStatus === 'delivered' && (
-            <span className="text-[10px] text-stone-400 tabular-nums">
-              {ticket.deliveredAt ? (
-                <>سُلّم في: <span dir="ltr" className="font-mono">{formatDateTimeTN(ticket.deliveredAt)}</span></>
-              ) : (
-                'تم التسليم'
-              )}
-              {ticket.repairIncomeId ? ' · مسجل بالكاسة' : ''}
-            </span>
-          )}
+          <button
+            type="button"
+            onClick={() => onDeliverClick(ticket)}
+            className={`px-3 py-1 rounded-lg text-[11px] font-bold text-white cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 shadow-xs ${
+              normalizedStatus === 'unrepairable'
+                ? 'bg-stone-700 hover:bg-stone-800 dark:bg-stone-200 dark:hover:bg-white dark:text-stone-900'
+                : 'bg-emerald-700 hover:bg-emerald-800'
+            }`}
+          >
+            <CheckCircle2 size={12} />
+            <span>{normalizedStatus === 'unrepairable' ? 'تسليم / إرجاع' : 'تسليم'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1">
@@ -557,7 +605,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   onDeliverRepair,
   onDeleteRepair
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | RepairStatus>('active');
+  const [statusFilter, setStatusFilter] = useState<'all' | RepairStatus>('all');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'ready_first'>('newest');
@@ -685,8 +733,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
         faults: editFaults.length > 0 ? editFaults : [cleanNote],
         faultNote: editFaults.length > 0 && cleanNote ? cleanNote : undefined,
         estimatedPrice: parsedPrice,
-        status: editStatus,
-        deliveredAt: editStatus === 'delivered' ? (editingTicket.deliveredAt || new Date().toISOString()) : undefined
+        status: editStatus
       };
       const ok = await onUpdateRepair(editingTicket.id, updates);
       if (ok) {
@@ -708,15 +755,10 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   }, []);
 
   const counts = useMemo(() => {
-    const c = { active: 0, in_progress: 0, waiting_parts: 0, ready: 0, delivered: 0, all: repairs.length };
+    const c = { all: repairs.length, in_progress: 0, waiting_parts: 0, ready: 0, unrepairable: 0 };
     for (const r of repairs) {
       const st = normalizeRepairStatus(r.status);
-      if (st === 'delivered') {
-        c.delivered += 1;
-      } else {
-        c.active += 1;
-        c[st] += 1;
-      }
+      c[st] += 1;
     }
     return c;
   }, [repairs]);
@@ -727,8 +769,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
 
     const list = repairs.filter(r => {
       const st = normalizeRepairStatus(r.status);
-      if (statusFilter === 'active' && st === 'delivered') return false;
-      if (statusFilter !== 'active' && statusFilter !== 'all' && st !== statusFilter) return false;
+      if (statusFilter !== 'all' && st !== statusFilter) return false;
 
       if (!q && !rawQ) return true;
       const compactRawQ = rawQ.replace(/\s+/g, '');
@@ -745,9 +786,9 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
 
     const priorityOrder: Record<RepairStatus, number> = {
       ready: 0,
-      waiting_parts: 1,
-      in_progress: 2,
-      delivered: 3
+      unrepairable: 1,
+      waiting_parts: 2,
+      in_progress: 3
     };
 
     return list.slice().sort((a, b) => {
@@ -762,13 +803,12 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
     });
   }, [repairs, statusFilter, deferredSearch, sortBy]);
 
-  const filterTabs: { id: 'active' | 'all' | RepairStatus; label: string; count: number }[] = [
-    { id: 'active', label: 'النشطة', count: counts.active },
+  const filterTabs: { id: 'all' | RepairStatus; label: string; count: number }[] = [
+    { id: 'all', label: 'الكل', count: counts.all },
     { id: 'in_progress', label: 'قيد التصليح', count: counts.in_progress },
     { id: 'waiting_parts', label: 'ينتظر قطعة', count: counts.waiting_parts },
     { id: 'ready', label: 'جاهز للتسليم', count: counts.ready },
-    { id: 'delivered', label: 'تم التسليم', count: counts.delivered },
-    { id: 'all', label: 'الكل', count: counts.all }
+    { id: 'unrepairable', label: 'غير قابل للتصليح', count: counts.unrepairable }
   ];
 
   return (
@@ -787,7 +827,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                 <span>هواتف الصيانة المستلمة</span>
               </h3>
               <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 tabular-nums">
-                {counts.active} نشط · {counts.ready} جاهز للتسليم · {counts.waiting_parts} ينتظر قطعة · {counts.delivered} تم التسليم
+                {counts.all} بالمحل · {counts.ready} جاهز للتسليم · {counts.waiting_parts} ينتظر قطعة · {counts.unrepairable} غير قابل للتصليح
               </p>
             </div>
 
@@ -936,7 +976,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                     <option value="in_progress">قيد التصليح</option>
                     <option value="waiting_parts">ينتظر قطعة</option>
                     <option value="ready">جاهز للتسليم</option>
-                    <option value="delivered">تم التسليم</option>
+                    <option value="unrepairable">غير قابل للتصليح</option>
                   </select>
                 </div>
               </div>
@@ -1073,8 +1113,8 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                   }}
                   className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 focus:outline-none"
                 />
-                <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center">
-                  سيُسجَّل هذا المبلغ مباشرة في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> وتتحول حالة الهاتف إلى تم التسليم.
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
+                  سيُسجَّل المبلغ في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> ويُحذف الهاتف تلقائياً من قاعدة البيانات لتوفير المساحة.
                 </p>
               </div>
 
@@ -1105,32 +1145,65 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
               </div>
 
               <div className="space-y-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={isDelivering}
-                  className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-                >
-                  <CheckCircle2 size={15} />
-                  <span>{isDelivering ? 'جاري التسليم والتسجيل...' : 'تأكيد التسليم والتسجيل في الكاسة'}</span>
-                </button>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={isDelivering}
-                    onClick={e => handleConfirmDeliver(e, true)}
-                    className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                  >
-                    تسليم بدون مبلغ (إرجاع)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isDelivering}
-                    onClick={closeDeliverModal}
-                    className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                  >
-                    إلغاء
-                  </button>
-                </div>
+                {normalizeRepairStatus(deliverTicket.status) === 'unrepairable' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isDelivering}
+                      onClick={e => handleConfirmDeliver(e, true)}
+                      className="w-full bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                    >
+                      <CheckCircle2 size={15} />
+                      <span>{isDelivering ? 'جاري التسليم والحذف...' : 'إرجاع بدون مبلغ وحذف من قاعدة البيانات'}</span>
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="submit"
+                        disabled={isDelivering}
+                        className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                      >
+                        تسليم بمبلغ
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={closeDeliverModal}
+                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="submit"
+                      disabled={isDelivering}
+                      className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                    >
+                      <CheckCircle2 size={15} />
+                      <span>{isDelivering ? 'جاري التسليم والتسجيل...' : 'تأكيد التسليم والتسجيل في الكاسة'}</span>
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={e => handleConfirmDeliver(e, true)}
+                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                      >
+                        تسليم بدون مبلغ (إرجاع)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={closeDeliverModal}
+                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </form>
           </div>

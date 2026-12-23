@@ -298,25 +298,63 @@ html.dark .text-indigo-800 {
 /* ==========================================================================
    🖨️ PRINT FALLBACK STYLESHEET (isolates invoice & repair receipt areas)
    ========================================================================== */
-@page repair-a4 {
-  size: A4 portrait;
+@page {
   margin: 6mm;
 }
 
 @media print {
-  body * {
-    visibility: hidden !important;
+  /* Repair receipt: hide entire app via display:none so it prints on Page 1 top quarter with NO blank page */
+  body.is-printing-repair-receipt {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    height: auto !important;
+    overflow: visible !important;
   }
-  #printable-invoice-area,
-  #printable-invoice-area *,
-  #printable-repair-receipt-area,
-  #printable-repair-receipt-area * {
+  body.is-printing-repair-receipt > *:not(#repair-receipt-portal) {
+    display: none !important;
+  }
+  body.is-printing-repair-receipt #repair-receipt-portal {
+    position: static !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    width: 100% !important;
+    height: auto !important;
+  }
+  body.is-printing-repair-receipt #printable-repair-receipt-area,
+  body.is-printing-repair-receipt #printable-repair-receipt-area * {
     visibility: visible !important;
     color: #000000 !important;
     background: #ffffff !important;
     border-color: #292524 !important;
   }
-  #printable-invoice-area {
+  body.is-printing-repair-receipt #printable-repair-receipt-area {
+    position: static !important;
+    width: 100% !important;
+    max-width: 198mm !important;
+    max-height: 68mm !important;
+    overflow: hidden !important;
+    margin: 0 auto !important;
+    padding: 3.5mm 5mm !important;
+    box-sizing: border-box !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Sales invoice (80mm thermal) when repair receipt portal is not open */
+  body:not(.is-printing-repair-receipt) * {
+    visibility: hidden !important;
+  }
+  body:not(.is-printing-repair-receipt) #printable-invoice-area,
+  body:not(.is-printing-repair-receipt) #printable-invoice-area * {
+    visibility: visible !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+    border-color: #292524 !important;
+  }
+  body:not(.is-printing-repair-receipt) #printable-invoice-area {
     position: fixed !important;
     left: 0 !important;
     right: 0 !important;
@@ -326,20 +364,7 @@ html.dark .text-indigo-800 {
     margin: 0 auto !important;
     padding: 8px !important;
   }
-  #printable-repair-receipt-area {
-    page: repair-a4;
-    position: fixed !important;
-    left: 0 !important;
-    right: 0 !important;
-    top: 0 !important;
-    width: 100% !important;
-    max-width: 198mm !important;
-    max-height: 68mm !important;
-    overflow: hidden !important;
-    margin: 0 auto !important;
-    padding: 4mm 5mm !important;
-    box-sizing: border-box !important;
-  }
+
   #printable-invoice-area [dir="ltr"],
   #printable-repair-receipt-area [dir="ltr"] {
     direction: ltr !important;

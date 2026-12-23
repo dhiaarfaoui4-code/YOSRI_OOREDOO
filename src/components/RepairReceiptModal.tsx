@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Printer, Scissors } from 'lucide-react';
 import { RepairTicket, RepairStatus } from '../types';
 
@@ -6,7 +7,7 @@ const RECEIPT_STATUS_LABELS: Record<RepairStatus, string> = {
   in_progress: 'قيد التصليح',
   waiting_parts: 'ينتظر قطعة',
   ready: 'جاهز للتسليم',
-  delivered: 'تم التسليم'
+  unrepairable: 'غير قابل للتصليح'
 };
 
 interface RepairReceiptModalProps {
@@ -15,7 +16,7 @@ interface RepairReceiptModalProps {
 }
 
 function getSafeStatusLabel(status?: string): string {
-  if (status === 'waiting_parts' || status === 'ready' || status === 'delivered' || status === 'in_progress') {
+  if (status === 'waiting_parts' || status === 'ready' || status === 'unrepairable' || status === 'in_progress') {
     return RECEIPT_STATUS_LABELS[status];
   }
   return RECEIPT_STATUS_LABELS.in_progress;
@@ -24,11 +25,15 @@ function getSafeStatusLabel(status?: string): string {
 export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, onClose }) => {
   useEffect(() => {
     if (!ticket) return;
+    document.body.classList.add('is-printing-repair-receipt');
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.classList.remove('is-printing-repair-receipt');
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [ticket, onClose]);
 
   if (!ticket) return null;
@@ -64,9 +69,10 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
     window.print();
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in print:p-0 print:bg-white print:static print:block"
+      id="repair-receipt-portal"
+      className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in"
       dir="rtl"
       onClick={onClose}
     >
@@ -231,6 +237,7 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

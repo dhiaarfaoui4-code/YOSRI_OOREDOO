@@ -1285,11 +1285,24 @@ export default function App() {
       if (expensesRes.ok) setExpenses(parseRawWithKeys<Expense>(expensesRes.data));
       if (sparePartsRes.ok) setSpareParts(parseRawWithKeys<SparePart>(sparePartsRes.data));
       if (repairsRes.ok) {
-        setRepairs(
-          parseRawWithKeys<RepairTicket>(repairsRes.data).map(r =>
-            (r.status as string) === 'received' ? { ...r, status: 'in_progress' as RepairStatus } : r
-          )
-        );
+        const rawRepairs = parseRawWithKeys<RepairTicket>(repairsRes.data);
+        const cleanupPatch: Record<string, null> = {};
+        const activeRepairs: RepairTicket[] = [];
+        for (const r of rawRepairs) {
+          if ((r.status as string) === 'delivered') {
+            cleanupPatch[r.id] = null;
+          } else {
+            activeRepairs.push(
+              (r.status as string) === 'received'
+                ? { ...r, status: 'in_progress' as RepairStatus }
+                : r
+            );
+          }
+        }
+        setRepairs(activeRepairs);
+        if (Object.keys(cleanupPatch).length > 0) {
+          patchWithOutbox('/repairs.json', cleanupPatch).catch(() => {});
+        }
       }
 
       if (whatsappConfigRes.ok && whatsappConfigRes.data) {
@@ -3660,11 +3673,7 @@ export default function App() {
   };
 
   const handleUpdateRepairStatus = async (id: string, status: RepairStatus): Promise<boolean> => {
-    const updates: Partial<RepairTicket> = {
-      status,
-      deliveredAt: status === 'delivered' ? new Date().toISOString() : undefined
-    };
-    return handleUpdateRepair(id, updates);
+    return handleUpdateRepair(id, { status });
   };
 
   const handleDeliverRepair = async (id: string, price: number): Promise<boolean> => {
@@ -3677,7 +3686,7 @@ export default function App() {
 
     const incomeId = shouldRecordIncome
       ? `rep_inc_${id}_${Date.now().toString(36)}`
-      : prevTicket.repairIncomeId;
+      : undefined;
 
     const faultsList = Array.isArray(prevTicket.faults) ? prevTicket.faults.join(' · ') : '';
     const faultLabel = faultsList ? ` (${faultsList})` : '';
@@ -3696,27 +3705,18 @@ export default function App() {
         }
       : null;
 
-    const nextTicket: RepairTicket = {
-      ...prevTicket,
-      status: 'delivered',
-      deliveredAt: prevTicket.deliveredAt || now,
-      updatedAt: now,
-      ...(roundedPrice > 0 ? { estimatedPrice: roundedPrice } : {}),
-      ...(incomeId ? { repairIncomeId: incomeId } : {})
-    };
-
-    // Optimistic updates
-    setRepairs(prev => prev.map(r => (r.id === id ? nextTicket : r)));
+    // Optimistic update: remove delivered phone immediately from active list (not kept in DB)
+    setRepairs(prev => prev.filter(r => r.id !== id));
     if (incomeEntry) {
       setOtherIncome(prev => [incomeEntry, ...prev]);
     }
 
-    // 1. Save income entry first so cash register & sales never miss a delivered repair payment
+    // 1. Save income entry first so cash register & sales permanently keep the payment record
     let incomePending = false;
     if (incomeEntry) {
       const incOk = await putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, incomeEntry, incomeEntry.id);
       if (!incOk.success) {
-        setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+        setRepairs(prev => [prevTicket, ...prev]);
         setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
         triggerToast('❌ تعذر تسجيل المبلغ في الكاسة والمبيعات');
         return false;
@@ -3724,37 +3724,28 @@ export default function App() {
       incomePending = incOk.pending;
     }
 
-    // 2. Patch repair ticket as delivered
-    const ticketPatch: Record<string, any> = {
-      status: 'delivered',
-      deliveredAt: nextTicket.deliveredAt,
-      updatedAt: now
-    };
-    if (roundedPrice > 0) ticketPatch.estimatedPrice = roundedPrice;
-    if (incomeId) ticketPatch.repairIncomeId = incomeId;
-
-    const repOk = await patchWithOutbox(`/repairs/${id}.json`, ticketPatch, undefined, incomeEntry?.id);
-    if (!repOk.success) {
-      setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+    // 2. Delete the repair ticket from Firebase to save free-tier database storage
+    const delOk = await putWithOutbox(`/repairs/${id}.json`, null, undefined, incomeEntry?.id);
+    if (!delOk.success) {
+      setRepairs(prev => [prevTicket, ...prev]);
       if (incomeEntry) {
-        // Attempt cleanup if ticket patch could not even enter outbox
         setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
         putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, null).catch(() => {});
       }
-      triggerToast('❌ تعذر تحديث حالة التسليم');
+      triggerToast('❌ تعذر إتمام التسليم وحذف السجل من قاعدة البيانات');
       return false;
     }
 
     if (incomeEntry) {
       triggerToast(
-        incomePending || repOk.pending
-          ? `⏳ تم التسليم وحفظ ${roundedPrice.toFixed(3)} د.ت محلياً للمزامنة`
-          : `✅ تم تسليم الهاتف وتسجيل ${roundedPrice.toFixed(3)} د.ت في الكاسة والمبيعات`
+        incomePending || delOk.pending
+          ? `⏳ تم التسليم، حفظ ${roundedPrice.toFixed(3)} د.ت، وحذف الهاتف محلياً للمزامنة`
+          : `✅ تم التسليم، تسجيل ${roundedPrice.toFixed(3)} د.ت في الكاسة والمبيعات، وحذف الهاتف من قاعدة البيانات`
       );
     } else if (roundedPrice > 0 && prevTicket.repairIncomeId) {
-      triggerToast('✅ تم تسليم الهاتف (المبلغ مسجل مسبقاً في الكاسة والمبيعات)');
+      triggerToast('✅ تم تسليم الهاتف وحذفه من قاعدة البيانات (المبلغ مسجل مسبقاً)');
     } else {
-      triggerToast('✅ تم تسليم الهاتف بنجاح (بدون تسجيل مبلغ)');
+      triggerToast('✅ تم تسليم الهاتف وحذفه من قاعدة البيانات لتوفير المساحة');
     }
     return true;
   };
@@ -5535,10 +5526,7 @@ export default function App() {
     (id: string) => repairHandlersRef.current.handleDeleteRepair(id),
     []
   );
-  const activeRepairsCount = useMemo(
-    () => repairs.filter(r => r.status !== 'delivered').length,
-    [repairs]
-  );
+  const activeRepairsCount = repairs.length;
 
   // Render variables
   const paidDebts = useMemo(
