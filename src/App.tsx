@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { 
   Item, Sale, OtherIncome, Debt, DebtLine, CardStockEntry, Expense, 
-  ForfaitPlan, ForfaitBalance, AuditLogEntry, AppTab, AppRole, SparePart,
+  ForfaitPlan, ForfaitBalance, AuditLogEntry, AppTab, AppRole, SparePart, RepairTicket, RepairStatus,
   PendingSale, PendingSaleLine, PendingStockStep, PendingDebtPayment, PendingDebtPaymentStatus, PendingDeleteDebt, PendingDeleteDebtStatus, PendingDeleteHistorySale, PendingDeleteHistorySaleStatus
 } from './types';
 import {
@@ -33,6 +33,7 @@ import { DuplicateProductModal } from './components/DuplicateProductModal';
 import { ShiftHandoverModal } from './components/ShiftHandoverModal';
 import { PayDebtModal, PayDebtModalTarget } from './components/PayDebtModal';
 import { DebtsTab } from './components/DebtsTab';
+import { RepairsTab, AddRepairPayload } from './components/RepairsTab';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
   groupDebtsByCustomer, findCustomerSuggestionsFromGroups, assessCustomerSimilarity,
@@ -291,6 +292,7 @@ export default function App() {
   const [sales, setSales] = useState<Sale[]>([]);
   const [otherIncome, setOtherIncome] = useState<OtherIncome[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
+  const [repairs, setRepairs] = useState<RepairTicket[]>([]);
   const [cardStock, setCardStock] = useState<CardStockEntry[]>([]);
   const [cashRegister, setCashRegister] = useState<number>(0);
   const [startingCashInput, setStartingCashInput] = useState<string>('');
@@ -1155,18 +1157,19 @@ export default function App() {
         safeFetch('/whatsappConfig.json'),
         safeFetch('/spareParts.json'),
         safeFetch('/telegramConfig.json'),
-        safeFetch('/lastCashResetTimestamp.json')
+        safeFetch('/lastCashResetTimestamp.json'),
+        safeFetch('/repairs.json')
       ]);
 
       const [
         itemsRes, salesRes, otherIncomeRes, debtsRes, cardStockRes,
         cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes, auditRes, pinRes, whatsappConfigRes,
-        sparePartsRes, telegramConfigRes, lastResetRes
+        sparePartsRes, telegramConfigRes, lastResetRes, repairsRes
       ] = results;
 
       const anyNetworkSuccess = [
         itemsRes, salesRes, otherIncomeRes, debtsRes, cardStockRes,
-        cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes
+        cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes, repairsRes
       ].some(r => r.ok);
 
       if (!anyNetworkSuccess) {
@@ -1281,6 +1284,13 @@ export default function App() {
       }
       if (expensesRes.ok) setExpenses(parseRawWithKeys<Expense>(expensesRes.data));
       if (sparePartsRes.ok) setSpareParts(parseRawWithKeys<SparePart>(sparePartsRes.data));
+      if (repairsRes.ok) {
+        setRepairs(
+          parseRawWithKeys<RepairTicket>(repairsRes.data).map(r =>
+            (r.status as string) === 'received' ? { ...r, status: 'in_progress' as RepairStatus } : r
+          )
+        );
+      }
 
       if (whatsappConfigRes.ok && whatsappConfigRes.data) {
         setWhatsappConfig({
@@ -3596,6 +3606,184 @@ export default function App() {
     }
   };
 
+  // ---- Repair Tickets Actions ----
+  const handleAddRepair = async (payload: AddRepairPayload): Promise<RepairTicket | null> => {
+    const now = new Date().toISOString();
+    const ticket: RepairTicket = {
+      id: 'rep_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      phoneModel: payload.phoneModel,
+      customerPhone: payload.customerPhone,
+      customerName: payload.customerName,
+      faults: payload.faults,
+      faultNote: payload.faultNote,
+      estimatedPrice: payload.estimatedPrice,
+      status: 'in_progress',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    setRepairs(prev => [ticket, ...prev]);
+    const ok = await putWithOutbox(`/repairs/${ticket.id}.json`, ticket);
+    if (ok.success) {
+      triggerToast(ok.pending ? '⏳ تم حفظ الهاتف محلياً وسيُرفع تلقائياً عند توفر الشبكة' : '✅ تم تسجيل الهاتف للصيانة بنجاح');
+      return ticket;
+    }
+    setRepairs(prev => prev.filter(r => r.id !== ticket.id));
+    triggerToast('❌ تعذر تسجيل الهاتف للصيانة');
+    return null;
+  };
+
+  const handleUpdateRepair = async (id: string, updates: Partial<RepairTicket>): Promise<boolean> => {
+    const prevTicket = repairs.find(r => r.id === id);
+    if (!prevTicket) return false;
+
+    const patch: Partial<RepairTicket> = {
+      ...updates,
+      updatedAt: new Date().toISOString()
+    };
+    const nextTicket: RepairTicket = { ...prevTicket, ...patch };
+    setRepairs(prev => prev.map(r => (r.id === id ? nextTicket : r)));
+
+    const payloadToSave: Record<string, any> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      payloadToSave[k] = v === undefined ? null : v;
+    }
+
+    const ok = await patchWithOutbox(`/repairs/${id}.json`, payloadToSave);
+    if (ok.success) {
+      triggerToast(ok.pending ? '⏳ تم حفظ التعديل محلياً للمزامنة لاحقاً' : '✅ تم تحديث بيانات الهاتف بنجاح');
+      return true;
+    }
+    setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+    triggerToast('❌ تعذر حفظ التعديل');
+    return false;
+  };
+
+  const handleUpdateRepairStatus = async (id: string, status: RepairStatus): Promise<boolean> => {
+    const updates: Partial<RepairTicket> = {
+      status,
+      deliveredAt: status === 'delivered' ? new Date().toISOString() : undefined
+    };
+    return handleUpdateRepair(id, updates);
+  };
+
+  const handleDeliverRepair = async (id: string, price: number): Promise<boolean> => {
+    const prevTicket = repairs.find(r => r.id === id);
+    if (!prevTicket) return false;
+
+    const now = new Date().toISOString();
+    const roundedPrice = Number.isFinite(price) && price > 0 ? Math.round((price + Number.EPSILON) * 1000) / 1000 : 0;
+    const shouldRecordIncome = roundedPrice > 0 && !prevTicket.repairIncomeId;
+
+    const incomeId = shouldRecordIncome
+      ? `rep_inc_${id}_${Date.now().toString(36)}`
+      : prevTicket.repairIncomeId;
+
+    const faultsList = Array.isArray(prevTicket.faults) ? prevTicket.faults.join(' · ') : '';
+    const faultLabel = faultsList ? ` (${faultsList})` : '';
+    const customerLabel = prevTicket.customerName ? ` - ${prevTicket.customerName}` : '';
+
+    const incomeEntry: OtherIncome | null = shouldRecordIncome && incomeId
+      ? {
+          id: incomeId,
+          category: 'service',
+          label: `خدمة صيانة: ${prevTicket.phoneModel}${faultLabel}${customerLabel}`,
+          amount: roundedPrice,
+          commission: roundedPrice,
+          date: now,
+          qty: 1,
+          destination: 'drawer'
+        }
+      : null;
+
+    const nextTicket: RepairTicket = {
+      ...prevTicket,
+      status: 'delivered',
+      deliveredAt: prevTicket.deliveredAt || now,
+      updatedAt: now,
+      ...(roundedPrice > 0 ? { estimatedPrice: roundedPrice } : {}),
+      ...(incomeId ? { repairIncomeId: incomeId } : {})
+    };
+
+    // Optimistic updates
+    setRepairs(prev => prev.map(r => (r.id === id ? nextTicket : r)));
+    if (incomeEntry) {
+      setOtherIncome(prev => [incomeEntry, ...prev]);
+    }
+
+    // 1. Save income entry first so cash register & sales never miss a delivered repair payment
+    let incomePending = false;
+    if (incomeEntry) {
+      const incOk = await putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, incomeEntry, incomeEntry.id);
+      if (!incOk.success) {
+        setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+        setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+        triggerToast('❌ تعذر تسجيل المبلغ في الكاسة والمبيعات');
+        return false;
+      }
+      incomePending = incOk.pending;
+    }
+
+    // 2. Patch repair ticket as delivered
+    const ticketPatch: Record<string, any> = {
+      status: 'delivered',
+      deliveredAt: nextTicket.deliveredAt,
+      updatedAt: now
+    };
+    if (roundedPrice > 0) ticketPatch.estimatedPrice = roundedPrice;
+    if (incomeId) ticketPatch.repairIncomeId = incomeId;
+
+    const repOk = await patchWithOutbox(`/repairs/${id}.json`, ticketPatch, undefined, incomeEntry?.id);
+    if (!repOk.success) {
+      setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+      if (incomeEntry) {
+        // Attempt cleanup if ticket patch could not even enter outbox
+        setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+        putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, null).catch(() => {});
+      }
+      triggerToast('❌ تعذر تحديث حالة التسليم');
+      return false;
+    }
+
+    if (incomeEntry) {
+      triggerToast(
+        incomePending || repOk.pending
+          ? `⏳ تم التسليم وحفظ ${roundedPrice.toFixed(3)} د.ت محلياً للمزامنة`
+          : `✅ تم تسليم الهاتف وتسجيل ${roundedPrice.toFixed(3)} د.ت في الكاسة والمبيعات`
+      );
+    } else if (roundedPrice > 0 && prevTicket.repairIncomeId) {
+      triggerToast('✅ تم تسليم الهاتف (المبلغ مسجل مسبقاً في الكاسة والمبيعات)');
+    } else {
+      triggerToast('✅ تم تسليم الهاتف بنجاح (بدون تسجيل مبلغ)');
+    }
+    return true;
+  };
+
+  const handleDeleteRepair = (id: string) => {
+    if (currentRole !== 'manager') return;
+    const target = repairs.find(r => r.id === id);
+    if (!target) return;
+
+    setConfirmDialog({
+      isOpen: true,
+      title: 'حذف هاتف من الصيانة',
+      message: `هل تريد حذف سجل الهاتف "${target.phoneModel}" (هاتف الحريف: ${target.customerPhone}) نهائياً؟`,
+      confirmText: 'حذف السجل',
+      cancelText: 'إلغاء',
+      isDanger: true,
+      onConfirm: async () => {
+        setRepairs(prev => prev.filter(r => r.id !== id));
+        const ok = await putWithOutbox(`/repairs/${id}.json`, null);
+        if (ok.success) {
+          triggerToast(ok.pending ? '⏳ تم حذف السجل محلياً وسيُزامن لاحقاً' : '✅ تم حذف سجل الصيانة');
+        } else {
+          setRepairs(prev => [target, ...prev]);
+          triggerToast('❌ تعذر حذف السجل، تم التراجع');
+        }
+      }
+    });
+  };
+
   // ---- 6. Unified Billing Cart Logic ----
   const handleAddToCart = () => {
     if (incomeType === 'item') {
@@ -5312,6 +5500,46 @@ export default function App() {
     []
   );
 
+  // Stable handlers for RepairsTab
+  const repairHandlersRef = useRef({
+    handleAddRepair,
+    handleUpdateRepair,
+    handleUpdateRepairStatus,
+    handleDeliverRepair,
+    handleDeleteRepair
+  });
+  repairHandlersRef.current = {
+    handleAddRepair,
+    handleUpdateRepair,
+    handleUpdateRepairStatus,
+    handleDeliverRepair,
+    handleDeleteRepair
+  };
+  const stableOnAddRepair = useCallback(
+    (payload: AddRepairPayload) => repairHandlersRef.current.handleAddRepair(payload),
+    []
+  );
+  const stableOnUpdateRepair = useCallback(
+    (id: string, updates: Partial<RepairTicket>) => repairHandlersRef.current.handleUpdateRepair(id, updates),
+    []
+  );
+  const stableOnUpdateRepairStatus = useCallback(
+    (id: string, status: RepairStatus) => repairHandlersRef.current.handleUpdateRepairStatus(id, status),
+    []
+  );
+  const stableOnDeliverRepair = useCallback(
+    (id: string, price: number) => repairHandlersRef.current.handleDeliverRepair(id, price),
+    []
+  );
+  const stableOnDeleteRepair = useCallback(
+    (id: string) => repairHandlersRef.current.handleDeleteRepair(id),
+    []
+  );
+  const activeRepairsCount = useMemo(
+    () => repairs.filter(r => r.status !== 'delivered').length,
+    [repairs]
+  );
+
   // Render variables
   const paidDebts = useMemo(
     () =>
@@ -5718,7 +5946,7 @@ export default function App() {
             </button>
             <button 
               onClick={() => setCurrentTab('debts')}
-              className={`flex-1 min-w-[80px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none ${
+              className={`flex-1 min-w-[80px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none whitespace-nowrap shrink-0 ${
                 currentTab === 'debts' 
                   ? 'bg-red-700 text-white shadow-md shadow-red-700/15 scale-[1.03]' 
                   : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
@@ -5726,6 +5954,17 @@ export default function App() {
             >
               <span>💳</span>
               <span>الديون</span>
+            </button>
+            <button 
+              onClick={() => setCurrentTab('repairs')}
+              className={`flex-1 min-w-[95px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none whitespace-nowrap shrink-0 tabular-nums ${
+                currentTab === 'repairs' 
+                  ? 'bg-red-700 text-white shadow-md shadow-red-700/15 scale-[1.03]' 
+                  : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
+              }`}
+            >
+              <span>🔧</span>
+              <span>الصيانة{activeRepairsCount > 0 ? ` (${activeRepairsCount})` : ''}</span>
             </button>
             {currentRole === 'manager' && (
               <button 
@@ -7838,6 +8077,19 @@ export default function App() {
                 onPayCustomerGroup={stableOnPayCustomerGroup}
                 onPayDebt={stableOnPayDebt}
                 onDeleteDebt={stableOnDeleteDebt}
+              />
+            )}
+
+            {/* TAB 4B: REPAIRS */}
+            {currentTab === 'repairs' && (
+              <RepairsTab
+                repairs={repairs}
+                currentRole={currentRole}
+                onAddRepair={stableOnAddRepair}
+                onUpdateRepair={stableOnUpdateRepair}
+                onUpdateRepairStatus={stableOnUpdateRepairStatus}
+                onDeliverRepair={stableOnDeliverRepair}
+                onDeleteRepair={stableOnDeleteRepair}
               />
             )}
 

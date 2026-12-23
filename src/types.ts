@@ -125,7 +125,24 @@ export interface ShiftLog {
   notes?: string;
 }
 
-export type AppTab = 'dashboard' | 'stock' | 'income' | 'debts' | 'history' | 'settings';
+export type RepairStatus = 'in_progress' | 'waiting_parts' | 'ready' | 'delivered';
+
+export interface RepairTicket {
+  id: string;
+  phoneModel: string;          // نوع الهاتف
+  customerPhone: string;       // رقم هاتف الحريف
+  customerName?: string;       // اسم الحريف (اختياري)
+  faults: string[];            // أنواع الأعطال (أفيشار، كونيكتور، باتري، ميكرو، أف آر بي...)
+  faultNote?: string;          // تفاصيل إضافية للعطل
+  status: RepairStatus;        // حالة الصيانة
+  estimatedPrice?: number;     // السعر التقديري أو المتفق عليه
+  createdAt: string;           // تاريخ الاستلام
+  updatedAt: string;           // تاريخ آخر تحديث
+  deliveredAt?: string;        // تاريخ التسليم
+  repairIncomeId?: string;     // معرّف عملية التسجيل في الكاسة والمبيعات عند التسليم
+}
+
+export type AppTab = 'dashboard' | 'stock' | 'income' | 'debts' | 'repairs' | 'history' | 'settings';
 export type AppRole = 'manager' | 'seller';
 
 export interface PendingSaleLine {

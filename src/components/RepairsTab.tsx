@@ -1,0 +1,1144 @@
+import React, { useState, useMemo, useDeferredValue, useCallback } from 'react';
+import {
+  Wrench, Smartphone, PhoneCall, Plus, Search, Pencil, Trash2,
+  Check, Copy, X, ArrowUpDown, CheckCircle2, Printer
+} from 'lucide-react';
+import { RepairTicket, RepairStatus, AppRole } from '../types';
+import { RepairReceiptModal } from './RepairReceiptModal';
+
+export const FAULT_SUGGESTIONS: readonly string[] = [
+  'أفيشار',
+  'كونيكتور',
+  'باتري',
+  'ميكرو',
+  'أف آر بي (FRP)',
+  'بلورة شاشة (Glass)',
+  'باور / بوتون',
+  'سبايكر / صوت',
+  'كاميرا',
+  'فلاش / سوفتوير',
+  'ظهر / كاش',
+  'ماء / رطوبة'
+];
+
+const PHONE_MODEL_HINTS: readonly string[] = [
+  'Samsung A12', 'Samsung A14', 'Samsung A15', 'Samsung A24', 'Samsung A32', 'Samsung A51', 'Samsung A52', 'Samsung A54',
+  'iPhone 11', 'iPhone 12', 'iPhone 13', 'iPhone 14', 'iPhone X', 'iPhone XR', 'iPhone 8 Plus',
+  'Redmi Note 11', 'Redmi Note 12', 'Redmi Note 13', 'Redmi 12', 'Redmi 13C', 'Redmi A2',
+  'Infinix Hot 12', 'Infinix Hot 30', 'Infinix Smart 8',
+  'Oppo A17', 'Oppo A18', 'Oppo A57', 'Oppo Reno 8',
+  'Realme C55', 'Realme C67', 'Tecno Spark 10', 'Itel A70', 'Huawei Y9'
+];
+
+const STATUS_META: Record<RepairStatus, { label: string; className: string }> = {
+  in_progress: {
+    label: 'قيد التصليح',
+    className: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+  },
+  waiting_parts: {
+    label: 'ينتظر قطعة',
+    className: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+  },
+  ready: {
+    label: 'جاهز للتسليم',
+    className: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+  },
+  delivered: {
+    label: 'تم التسليم',
+    className: 'bg-stone-100 text-stone-500 border-stone-200 dark:bg-stone-800/60 dark:text-stone-400 dark:border-stone-700'
+  }
+};
+
+function normalizeRepairStatus(status?: string): RepairStatus {
+  if (status === 'waiting_parts' || status === 'ready' || status === 'delivered' || status === 'in_progress') {
+    return status;
+  }
+  return 'in_progress';
+}
+
+const REPAIR_NORM_CACHE = new Map<string, string>();
+function normalizeSearch(str: string): string {
+  if (!str) return '';
+  const cached = REPAIR_NORM_CACHE.get(str);
+  if (cached !== undefined) return cached;
+
+  const res = str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[أإآا]/g, 'ا')
+    .replace(/[ىي]/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[\u064B-\u0652]/g, '')
+    .trim();
+
+  if (REPAIR_NORM_CACHE.size >= 2000) REPAIR_NORM_CACHE.clear();
+  REPAIR_NORM_CACHE.set(str, res);
+  return res;
+}
+
+function formatDateTimeTN(dateStr?: string): string {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleDateString('fr-TN')} ${d.toLocaleTimeString('fr-TN', { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function getDaysElapsed(dateStr?: string): number {
+  if (!dateStr) return 0;
+  const ts = new Date(dateStr).getTime();
+  if (!ts || Number.isNaN(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / (1000 * 60 * 60 * 24)));
+}
+
+function formatPriceTND(price?: number): string {
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return '';
+  return `${price.toFixed(3)} د.ت`;
+}
+
+export interface AddRepairPayload {
+  phoneModel: string;
+  customerPhone: string;
+  customerName?: string;
+  faults: string[];
+  faultNote?: string;
+  estimatedPrice?: number;
+}
+
+const QUICK_REPAIR_PRICES: readonly number[] = [15, 20, 30, 40, 50, 60, 80, 100, 120, 150];
+
+export interface RepairsTabProps {
+  repairs: RepairTicket[];
+  currentRole: AppRole;
+  onAddRepair: (payload: AddRepairPayload) => Promise<RepairTicket | null>;
+  onUpdateRepair: (id: string, updates: Partial<RepairTicket>) => Promise<boolean>;
+  onUpdateRepairStatus: (id: string, status: RepairStatus) => Promise<boolean>;
+  onDeliverRepair: (id: string, price: number) => Promise<boolean>;
+  onDeleteRepair: (id: string) => void;
+}
+
+interface FaultSelectorProps {
+  selectedFaults: string[];
+  onToggleFault: (fault: string) => void;
+}
+
+const FaultSelector: React.FC<FaultSelectorProps> = React.memo(({ selectedFaults, onToggleFault }) => (
+  <div className="flex flex-wrap gap-1.5">
+    {FAULT_SUGGESTIONS.map(fault => {
+      const active = selectedFaults.includes(fault);
+      return (
+        <button
+          key={fault}
+          type="button"
+          onClick={() => onToggleFault(fault)}
+          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center gap-1 ${
+            active
+              ? 'bg-red-700 text-white border-red-700 shadow-xs'
+              : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
+          }`}
+        >
+          {active && <Check size={12} />}
+          <span>{fault}</span>
+        </button>
+      );
+    })}
+  </div>
+));
+
+interface RepairFormProps {
+  onAddRepair: (payload: AddRepairPayload) => Promise<RepairTicket | null>;
+  onPrintReceipt: (ticket: RepairTicket) => void;
+}
+
+const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrintReceipt }) => {
+  const [phoneModel, setPhoneModel] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [selectedFaults, setSelectedFaults] = useState<string[]>([]);
+  const [faultNote, setFaultNote] = useState('');
+  const [estimatedPrice, setEstimatedPrice] = useState('');
+  const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const toggleFault = useCallback((fault: string) => {
+    setFormError('');
+    setSelectedFaults(prev =>
+      prev.includes(fault) ? prev.filter(f => f !== fault) : [...prev, fault]
+    );
+  }, []);
+
+  const submitRepair = async (printAfter: boolean) => {
+    if (isSubmitting) return;
+
+    const cleanModel = phoneModel.trim();
+    const cleanPhone = customerPhone.trim();
+    const cleanNote = faultNote.trim();
+
+    if (!cleanModel) {
+      setFormError('الرجاء إدخال نوع الهاتف');
+      return;
+    }
+    if (!cleanPhone) {
+      setFormError('الرجاء إدخال رقم هاتف الحريف');
+      return;
+    }
+    if (selectedFaults.length === 0 && !cleanNote) {
+      setFormError('اختر نوع العطل من الاقتراحات أو اكتب وصف العطل');
+      return;
+    }
+
+    let parsedPrice: number | undefined;
+    if (estimatedPrice.trim() !== '') {
+      const n = parseFloat(estimatedPrice);
+      if (!Number.isFinite(n) || n < 0) {
+        setFormError('السعر التقديري غير صالح');
+        return;
+      }
+      parsedPrice = Math.round(n * 1000) / 1000;
+    }
+
+    setFormError('');
+    setIsSubmitting(true);
+    try {
+      const created = await onAddRepair({
+        phoneModel: cleanModel,
+        customerPhone: cleanPhone,
+        customerName: customerName.trim() || undefined,
+        faults: selectedFaults.length > 0 ? selectedFaults : [cleanNote],
+        faultNote: selectedFaults.length > 0 && cleanNote ? cleanNote : undefined,
+        estimatedPrice: parsedPrice
+      });
+      if (created) {
+        setPhoneModel('');
+        setCustomerPhone('');
+        setCustomerName('');
+        setSelectedFaults([]);
+        setFaultNote('');
+        setEstimatedPrice('');
+        if (printAfter) {
+          onPrintReceipt(created);
+        }
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitRepair(false);
+  };
+
+  return (
+    <div className="bg-white dark:bg-stone-900 rounded-2xl border border-stone-200 dark:border-stone-800 p-5 shadow-xs h-fit space-y-3">
+      <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-2.5">
+        <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-xs flex items-center gap-1.5">
+          <Wrench size={15} className="text-red-700 dark:text-red-400" />
+          <span>استلام هاتف للصيانة</span>
+        </h3>
+        <span className="text-[10px] text-stone-400 dark:text-stone-500">تسجيل سريع</span>
+      </div>
+
+      {formError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
+          {formError}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <div>
+          <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">
+            نوع الهاتف <span className="text-red-700">*</span>
+          </label>
+          <input
+            type="text"
+            list="repair-phone-model-hints"
+            placeholder="مثال: Samsung A12، iPhone 11، Redmi..."
+            value={phoneModel}
+            onChange={e => {
+              setPhoneModel(e.target.value);
+              if (formError) setFormError('');
+            }}
+            className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+          />
+          <datalist id="repair-phone-model-hints">
+            {PHONE_MODEL_HINTS.map(m => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">
+            رقم هاتف الحريف <span className="text-red-700">*</span>
+          </label>
+          <input
+            type="tel"
+            dir="ltr"
+            placeholder="98 123 456"
+            value={customerPhone}
+            onChange={e => {
+              setCustomerPhone(e.target.value);
+              if (formError) setFormError('');
+            }}
+            className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono text-left focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="block text-[10px] text-stone-600 dark:text-stone-400 font-bold">
+              نوع العطل (اختر واحد أو أكثر) <span className="text-red-700">*</span>
+            </label>
+            {selectedFaults.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedFaults([])}
+                className="text-[10px] text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+              >
+                مسح الاختيار
+              </button>
+            )}
+          </div>
+          <FaultSelector selectedFaults={selectedFaults} onToggleFault={toggleFault} />
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1 font-medium">
+            عطل آخر أو ملاحظة إضافية (اختياري)
+          </label>
+          <input
+            type="text"
+            placeholder="مثال: كود القفل، لا يشحن بعد سقوط..."
+            value={faultNote}
+            onChange={e => {
+              setFaultNote(e.target.value);
+              if (formError) setFormError('');
+            }}
+            className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1 font-medium">
+              اسم الحريف (اختياري)
+            </label>
+            <input
+              type="text"
+              placeholder="الاسم"
+              value={customerName}
+              onChange={e => setCustomerName(e.target.value)}
+              className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1 font-medium">
+              السعر المتفق د.ت (اختياري)
+            </label>
+            <input
+              type="number"
+              step="0.001"
+              min="0"
+              placeholder="0.000"
+              value={estimatedPrice}
+              onChange={e => setEstimatedPrice(e.target.value)}
+              className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-bold py-2.5 px-4 rounded-xl text-xs cursor-pointer shadow-xs transition-colors flex items-center justify-center gap-1.5"
+          >
+            <Plus size={14} />
+            <span>{isSubmitting ? 'جاري التسجيل...' : 'تسجيل الهاتف للصيانة'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => submitRepair(true)}
+            className="w-full bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 disabled:opacity-60 text-white font-bold py-2 px-4 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5"
+          >
+            <Printer size={14} />
+            <span>تسجيل وطباعة الوصل للحريف</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+});
+
+interface RepairCardProps {
+  ticket: RepairTicket;
+  currentRole: AppRole;
+  isCopied: boolean;
+  onCopyPhone: (id: string, phone: string) => void;
+  onStatusChange: (id: string, status: RepairStatus) => void;
+  onDeliverClick: (ticket: RepairTicket) => void;
+  onPrint: (ticket: RepairTicket) => void;
+  onEdit: (ticket: RepairTicket) => void;
+  onDelete: (id: string) => void;
+}
+
+const RepairCard: React.FC<RepairCardProps> = React.memo(({
+  ticket,
+  currentRole,
+  isCopied,
+  onCopyPhone,
+  onStatusChange,
+  onDeliverClick,
+  onPrint,
+  onEdit,
+  onDelete
+}) => {
+  const normalizedStatus = normalizeRepairStatus(ticket.status);
+  const statusInfo = STATUS_META[normalizedStatus];
+  const days = getDaysElapsed(ticket.createdAt);
+  const priceText = formatPriceTND(ticket.estimatedPrice);
+  const safeFaults = Array.isArray(ticket.faults) ? ticket.faults : [];
+  const faultsText = safeFaults.join(' · ');
+  const dialPhone = (ticket.customerPhone || '').replace(/[^\d+]/g, '');
+
+  return (
+    <div
+      className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
+        ticket.status === 'delivered'
+          ? 'bg-stone-50/70 dark:bg-stone-900/40 border-stone-200/70 dark:border-stone-800 opacity-80'
+          : 'bg-stone-50 dark:bg-stone-800/60 border-stone-200/80 dark:border-stone-700/80 hover:bg-stone-100/70 dark:hover:bg-stone-800'
+      }`}
+    >
+      {/* Top row: Phone model + status selector */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h4 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+              <Smartphone size={15} className="text-red-700 dark:text-red-400 shrink-0" />
+              <span dir="ltr" className="inline-block">{ticket.phoneModel}</span>
+            </h4>
+            {priceText && (
+              <span className="font-mono tabular-nums text-xs font-black text-stone-800 dark:text-stone-200">
+                · {priceText}
+              </span>
+            )}
+          </div>
+
+          {/* Faults description (clean unboxed text) */}
+          <div className="text-xs font-bold text-stone-700 dark:text-stone-200">
+            العطل: <span className="text-red-800 dark:text-red-300">{faultsText || 'غير محدد'}</span>
+            {ticket.faultNote && (
+              <span className="text-stone-500 dark:text-stone-400 font-normal"> — {ticket.faultNote}</span>
+            )}
+          </div>
+
+          {/* Unboxed metadata row */}
+          <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
+            <a
+              href={`tel:${dialPhone || ticket.customerPhone}`}
+              className="inline-flex items-center gap-1 font-mono font-bold text-stone-700 dark:text-stone-200 hover:text-red-700 dark:hover:text-red-400 transition-colors"
+              title="اتصال بالحريف"
+            >
+              <PhoneCall size={11} />
+              <span dir="ltr">{ticket.customerPhone}</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => onCopyPhone(ticket.id, ticket.customerPhone)}
+              className="inline-flex items-center gap-0.5 text-[10px] text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer transition-colors"
+              title="نسخ رقم الهاتف"
+            >
+              {isCopied ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+              <span>{isCopied ? 'تم النسخ' : 'نسخ'}</span>
+            </button>
+            {ticket.customerName && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{ticket.customerName}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span dir="ltr" className="font-mono text-[10px]">{formatDateTimeTN(ticket.createdAt)}</span>
+            {ticket.status !== 'delivered' && days >= 1 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className={days >= 5 ? 'text-amber-700 dark:text-amber-400 font-bold' : ''}>
+                  منذ {days} يوم
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Status selector */}
+        <select
+          value={normalizedStatus}
+          onChange={e => onStatusChange(ticket.id, e.target.value as RepairStatus)}
+          aria-label="حالة الهاتف"
+          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border cursor-pointer shrink-0 self-start focus:outline-none ${statusInfo.className}`}
+        >
+          <option value="in_progress">قيد التصليح</option>
+          <option value="waiting_parts">ينتظر قطعة</option>
+          <option value="ready">جاهز للتسليم</option>
+          <option value="delivered">تم التسليم</option>
+        </select>
+      </div>
+
+      {/* Actions row */}
+      <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200/60 dark:border-stone-700/60 flex-wrap">
+        <div className="flex items-center gap-1.5">
+          {normalizedStatus !== 'delivered' && (
+            <button
+              type="button"
+              onClick={() => onDeliverClick(ticket)}
+              className="px-3 py-1 rounded-lg text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 shadow-xs"
+            >
+              <CheckCircle2 size={12} />
+              <span>تسليم</span>
+            </button>
+          )}
+          {normalizedStatus === 'delivered' && (
+            <span className="text-[10px] text-stone-400 tabular-nums">
+              {ticket.deliveredAt ? (
+                <>سُلّم في: <span dir="ltr" className="font-mono">{formatDateTimeTN(ticket.deliveredAt)}</span></>
+              ) : (
+                'تم التسليم'
+              )}
+              {ticket.repairIncomeId ? ' · مسجل بالكاسة' : ''}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onPrint(ticket)}
+            className="text-stone-600 hover:text-stone-900 dark:text-stone-300 dark:hover:text-white px-2 py-1 rounded-lg hover:bg-stone-200/70 dark:hover:bg-stone-700 cursor-pointer transition-colors flex items-center gap-1 text-[11px] font-bold whitespace-nowrap shrink-0"
+            title="طباعة وصل للحريف"
+          >
+            <Printer size={13} />
+            <span>وصل</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onEdit(ticket)}
+            className="text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 p-1.5 rounded-lg hover:bg-stone-200/70 dark:hover:bg-stone-700 cursor-pointer transition-colors"
+            title="تعديل بيانات الهاتف"
+          >
+            <Pencil size={13} />
+          </button>
+          {currentRole === 'manager' && (
+            <button
+              type="button"
+              onClick={() => onDelete(ticket.id)}
+              className="text-stone-400 hover:text-red-700 dark:hover:text-red-400 p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer transition-colors"
+              title="حذف السجل"
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
+  repairs,
+  currentRole,
+  onAddRepair,
+  onUpdateRepair,
+  onUpdateRepairStatus,
+  onDeliverRepair,
+  onDeleteRepair
+}) => {
+  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | RepairStatus>('active');
+  const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'ready_first'>('newest');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [receiptTicket, setReceiptTicket] = useState<RepairTicket | null>(null);
+
+  // Deliver modal state (price prompt -> records directly into cash register & sales)
+  const [deliverTicket, setDeliverTicket] = useState<RepairTicket | null>(null);
+  const [deliverPrice, setDeliverPrice] = useState('');
+  const [deliverError, setDeliverError] = useState('');
+  const [isDelivering, setIsDelivering] = useState(false);
+
+  const openDeliverModal = useCallback((ticket: RepairTicket) => {
+    setDeliverTicket(ticket);
+    setDeliverPrice(
+      typeof ticket.estimatedPrice === 'number' && ticket.estimatedPrice > 0
+        ? String(ticket.estimatedPrice)
+        : ''
+    );
+    setDeliverError('');
+  }, []);
+
+  const closeDeliverModal = useCallback(() => {
+    if (isDelivering) return;
+    setDeliverTicket(null);
+    setDeliverError('');
+  }, [isDelivering]);
+
+  const handleConfirmDeliver = async (e: React.FormEvent, allowZero = false) => {
+    e.preventDefault();
+    if (!deliverTicket || isDelivering) return;
+
+    let amount = 0;
+    if (!allowZero) {
+      const trimmed = deliverPrice.trim();
+      if (!trimmed) {
+        setDeliverError('أدخل السعر المستلم من الحريف أو اختر التسليم بدون مبلغ');
+        return;
+      }
+      const parsed = parseFloat(trimmed);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setDeliverError('الرجاء إدخال سعر صحيح أكبر من صفر');
+        return;
+      }
+      amount = Math.round((parsed + Number.EPSILON) * 1000) / 1000;
+    }
+
+    setDeliverError('');
+    setIsDelivering(true);
+    try {
+      const ok = await onDeliverRepair(deliverTicket.id, amount);
+      if (ok) {
+        setDeliverTicket(null);
+        setDeliverPrice('');
+      }
+    } finally {
+      setIsDelivering(false);
+    }
+  };
+
+  const openReceiptModal = useCallback((ticket: RepairTicket) => {
+    setReceiptTicket(ticket);
+  }, []);
+  const closeReceiptModal = useCallback(() => {
+    setReceiptTicket(null);
+  }, []);
+
+  // Edit modal state
+  const [editingTicket, setEditingTicket] = useState<RepairTicket | null>(null);
+  const [editModel, setEditModel] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editFaults, setEditFaults] = useState<string[]>([]);
+  const [editNote, setEditNote] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editStatus, setEditStatus] = useState<RepairStatus>('in_progress');
+  const [editError, setEditError] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const openEditModal = useCallback((ticket: RepairTicket) => {
+    setEditingTicket(ticket);
+    setEditModel(ticket.phoneModel);
+    setEditPhone(ticket.customerPhone);
+    setEditName(ticket.customerName || '');
+    const safeFaults = Array.isArray(ticket.faults) ? ticket.faults : [];
+    const presetFaults = safeFaults.filter(f => FAULT_SUGGESTIONS.includes(f));
+    const customFaults = safeFaults.filter(f => !FAULT_SUGGESTIONS.includes(f));
+    setEditFaults(presetFaults);
+    const noteParts = [...customFaults, ...(ticket.faultNote ? [ticket.faultNote] : [])];
+    setEditNote(noteParts.join(' - '));
+    setEditPrice(typeof ticket.estimatedPrice === 'number' && ticket.estimatedPrice > 0 ? String(ticket.estimatedPrice) : '');
+    setEditStatus(normalizeRepairStatus(ticket.status));
+    setEditError('');
+  }, []);
+
+  const toggleEditFault = useCallback((fault: string) => {
+    setEditError('');
+    setEditFaults(prev => prev.includes(fault) ? prev.filter(f => f !== fault) : [...prev, fault]);
+  }, []);
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTicket || isSavingEdit) return;
+    const cleanModel = editModel.trim();
+    const cleanPhone = editPhone.trim();
+    const cleanNote = editNote.trim();
+
+    if (!cleanModel) return setEditError('الرجاء إدخال نوع الهاتف');
+    if (!cleanPhone) return setEditError('الرجاء إدخال رقم هاتف الحريف');
+    if (editFaults.length === 0 && !cleanNote) return setEditError('اختر نوع العطل أو اكتب وصف العطل');
+
+    let parsedPrice: number | undefined;
+    if (editPrice.trim() !== '') {
+      const n = parseFloat(editPrice);
+      if (!Number.isFinite(n) || n < 0) return setEditError('السعر التقديري غير صالح');
+      parsedPrice = Math.round(n * 1000) / 1000;
+    }
+
+    setIsSavingEdit(true);
+    try {
+      const updates: Partial<RepairTicket> = {
+        phoneModel: cleanModel,
+        customerPhone: cleanPhone,
+        customerName: editName.trim() || undefined,
+        faults: editFaults.length > 0 ? editFaults : [cleanNote],
+        faultNote: editFaults.length > 0 && cleanNote ? cleanNote : undefined,
+        estimatedPrice: parsedPrice,
+        status: editStatus,
+        deliveredAt: editStatus === 'delivered' ? (editingTicket.deliveredAt || new Date().toISOString()) : undefined
+      };
+      const ok = await onUpdateRepair(editingTicket.id, updates);
+      if (ok) {
+        setEditingTicket(null);
+      }
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleCopyPhone = useCallback((id: string, phone: string) => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(phone).catch(() => {});
+    }
+    setCopiedId(id);
+    window.setTimeout(() => {
+      setCopiedId(prev => (prev === id ? null : prev));
+    }, 1800);
+  }, []);
+
+  const counts = useMemo(() => {
+    const c = { active: 0, in_progress: 0, waiting_parts: 0, ready: 0, delivered: 0, all: repairs.length };
+    for (const r of repairs) {
+      const st = normalizeRepairStatus(r.status);
+      if (st === 'delivered') {
+        c.delivered += 1;
+      } else {
+        c.active += 1;
+        c[st] += 1;
+      }
+    }
+    return c;
+  }, [repairs]);
+
+  const filteredRepairs = useMemo(() => {
+    const q = normalizeSearch(deferredSearch);
+    const rawQ = deferredSearch.trim();
+
+    const list = repairs.filter(r => {
+      const st = normalizeRepairStatus(r.status);
+      if (statusFilter === 'active' && st === 'delivered') return false;
+      if (statusFilter !== 'active' && statusFilter !== 'all' && st !== statusFilter) return false;
+
+      if (!q && !rawQ) return true;
+      const compactRawQ = rawQ.replace(/\s+/g, '');
+      const compactPhone = (r.customerPhone || '').replace(/\s+/g, '');
+      const safeFaults = Array.isArray(r.faults) ? r.faults : [];
+      return (
+        normalizeSearch(r.phoneModel).includes(q) ||
+        (compactRawQ !== '' && compactPhone.includes(compactRawQ)) ||
+        (r.customerName && normalizeSearch(r.customerName).includes(q)) ||
+        safeFaults.some(f => normalizeSearch(f).includes(q)) ||
+        (r.faultNote && normalizeSearch(r.faultNote).includes(q))
+      );
+    });
+
+    const priorityOrder: Record<RepairStatus, number> = {
+      ready: 0,
+      waiting_parts: 1,
+      in_progress: 2,
+      delivered: 3
+    };
+
+    return list.slice().sort((a, b) => {
+      const aTs = new Date(a.createdAt).getTime() || 0;
+      const bTs = new Date(b.createdAt).getTime() || 0;
+      if (sortBy === 'oldest') return aTs - bTs;
+      if (sortBy === 'ready_first') {
+        const diff = priorityOrder[normalizeRepairStatus(a.status)] - priorityOrder[normalizeRepairStatus(b.status)];
+        if (diff !== 0) return diff;
+      }
+      return bTs - aTs;
+    });
+  }, [repairs, statusFilter, deferredSearch, sortBy]);
+
+  const filterTabs: { id: 'active' | 'all' | RepairStatus; label: string; count: number }[] = [
+    { id: 'active', label: 'النشطة', count: counts.active },
+    { id: 'in_progress', label: 'قيد التصليح', count: counts.in_progress },
+    { id: 'waiting_parts', label: 'ينتظر قطعة', count: counts.waiting_parts },
+    { id: 'ready', label: 'جاهز للتسليم', count: counts.ready },
+    { id: 'delivered', label: 'تم التسليم', count: counts.delivered },
+    { id: 'all', label: 'الكل', count: counts.all }
+  ];
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Add repair phone form */}
+      <RepairForm onAddRepair={onAddRepair} onPrintReceipt={openReceiptModal} />
+
+      {/* Repairs queue */}
+      <div className="md:col-span-2 space-y-4">
+        <div className="bg-white dark:bg-stone-900 rounded-2xl border border-stone-200 dark:border-stone-800 p-5 shadow-xs space-y-3">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-stone-100 dark:border-stone-800">
+            <div>
+              <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+                <Wrench size={15} className="text-red-700 dark:text-red-400" />
+                <span>هواتف الصيانة المستلمة</span>
+              </h3>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 tabular-nums">
+                {counts.active} نشط · {counts.ready} جاهز للتسليم · {counts.waiting_parts} ينتظر قطعة · {counts.delivered} تم التسليم
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] shrink-0 self-start sm:self-auto">
+              <ArrowUpDown size={12} className="text-stone-400" />
+              <select
+                value={sortBy}
+                onChange={e => setSortBy(e.target.value as 'newest' | 'oldest' | 'ready_first')}
+                className="bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-stone-700 dark:text-stone-200 cursor-pointer focus:outline-none"
+              >
+                <option value="newest">الأحدث استلاماً</option>
+                <option value="oldest">الأقدم استلاماً</option>
+                <option value="ready_first">الجاهز أولاً</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Status Filter Segmented Bar */}
+          <div className="flex items-center gap-1 overflow-x-auto scrollbar-none p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
+            {filterTabs.map(tab => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-white dark:bg-stone-900 text-red-700 dark:text-red-400 shadow-xs'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search Bar */}
+          <div className="relative">
+            <input
+              type="text"
+              placeholder="ابحث بنوع الهاتف، رقم الحريف، أو نوع العطل..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 pl-10 pr-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
+            />
+            <Search className="absolute left-3 top-2.5 text-stone-400" size={14} />
+          </div>
+
+          {/* List */}
+          <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+            {filteredRepairs.length === 0 ? (
+              <div className="text-center py-10 space-y-1.5 text-stone-400 dark:text-stone-500">
+                <Smartphone size={30} className="mx-auto opacity-60" />
+                <p className="font-bold text-xs">
+                  {repairs.length === 0
+                    ? 'لا توجد هواتف مسجلة في الصيانة بعد'
+                    : 'لا توجد نتائج مطابقة للبحث أو الحالة المحددة'}
+                </p>
+                {repairs.length === 0 && (
+                  <p className="text-[11px]">استعمل النموذج الجانبي لتسجيل أول هاتف مستلم للصيانة</p>
+                )}
+              </div>
+            ) : (
+              filteredRepairs.map(ticket => (
+                <RepairCard
+                  key={ticket.id}
+                  ticket={ticket}
+                  currentRole={currentRole}
+                  isCopied={copiedId === ticket.id}
+                  onCopyPhone={handleCopyPhone}
+                  onStatusChange={onUpdateRepairStatus}
+                  onDeliverClick={openDeliverModal}
+                  onPrint={openReceiptModal}
+                  onEdit={openEditModal}
+                  onDelete={onDeleteRepair}
+                />
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Edit Modal */}
+      {editingTicket && (
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in font-sans"
+          dir="rtl"
+          onKeyDown={e => {
+            if (e.key === 'Escape') setEditingTicket(null);
+          }}
+        >
+          <div className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up max-h-[92vh] overflow-y-auto space-y-3.5">
+            <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+              <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+                <Pencil size={15} className="text-red-700 dark:text-red-400" />
+                <span>تعديل بيانات هاتف الصيانة</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTicket(null)}
+                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEdit} className="space-y-3">
+              <div>
+                <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">نوع الهاتف</label>
+                <input
+                  type="text"
+                  list="repair-phone-model-hints"
+                  value={editModel}
+                  onChange={e => setEditModel(e.target.value)}
+                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:outline-none focus:border-red-700"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">رقم هاتف الحريف</label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={editPhone}
+                    onChange={e => setEditPhone(e.target.value)}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono text-left focus:outline-none focus:border-red-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">حالة الصيانة</label>
+                  <select
+                    value={editStatus}
+                    onChange={e => setEditStatus(e.target.value as RepairStatus)}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:outline-none focus:border-red-700"
+                  >
+                    <option value="in_progress">قيد التصليح</option>
+                    <option value="waiting_parts">ينتظر قطعة</option>
+                    <option value="ready">جاهز للتسليم</option>
+                    <option value="delivered">تم التسليم</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[10px] text-stone-600 dark:text-stone-400 font-bold">نوع العطل</label>
+                <FaultSelector selectedFaults={editFaults} onToggleFault={toggleEditFault} />
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1">تفاصيل إضافية</label>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={e => setEditNote(e.target.value)}
+                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-red-700"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1">اسم الحريف (اختياري)</label>
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={e => setEditName(e.target.value)}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-red-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-1">السعر التقديري د.ت</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={editPrice}
+                    onChange={e => setEditPrice(e.target.value)}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono focus:outline-none focus:border-red-700"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-2">
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors"
+                >
+                  {isSavingEdit ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTicket(null)}
+                  className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Deliver & Record Price Modal */}
+      {deliverTicket && (
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in font-sans"
+          dir="rtl"
+          onClick={closeDeliverModal}
+          onKeyDown={e => {
+            if (e.key === 'Escape') closeDeliverModal();
+          }}
+        >
+          <div
+            className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up space-y-3.5"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+              <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+                <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400" />
+                <span>تسليم الهاتف وتسجيل السعر بالكاسة</span>
+              </h3>
+              <button
+                type="button"
+                onClick={closeDeliverModal}
+                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-800/70 border border-stone-200/80 dark:border-stone-700/80 space-y-1 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-stone-900 dark:text-stone-100">
+                  <span dir="ltr" className="inline-block">{deliverTicket.phoneModel}</span>
+                </span>
+                <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
+                  {deliverTicket.customerPhone}
+                </span>
+              </div>
+              <div className="text-[11px] text-red-800 dark:text-red-300 font-bold">
+                {(Array.isArray(deliverTicket.faults) ? deliverTicket.faults : []).join(' · ') || 'غير محدد'}
+                {deliverTicket.faultNote ? ` — ${deliverTicket.faultNote}` : ''}
+              </div>
+              {deliverTicket.repairIncomeId && (
+                <p className="text-[10px] font-bold text-amber-700 dark:text-amber-400 pt-1">
+                  ملاحظة: مبلغ هذا الهاتف مسجل مسبقاً في الكاسة والمبيعات.
+                </p>
+              )}
+            </div>
+
+            {deliverError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
+                {deliverError}
+              </div>
+            )}
+
+            <form onSubmit={e => handleConfirmDeliver(e, false)} className="space-y-3">
+              <div>
+                <label className="block text-[11px] text-stone-700 dark:text-stone-300 mb-1.5 font-extrabold">
+                  المبلغ المستلم من الحريف (د.ت)
+                </label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  autoFocus
+                  placeholder="مثال: 45.000"
+                  value={deliverPrice}
+                  onChange={e => {
+                    setDeliverPrice(e.target.value);
+                    if (deliverError) setDeliverError('');
+                  }}
+                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 focus:outline-none"
+                />
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center">
+                  سيُسجَّل هذا المبلغ مباشرة في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> وتتحول حالة الهاتف إلى تم التسليم.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-bold">اقتراحات سريعة للسعر:</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_REPAIR_PRICES.map(val => {
+                    const active = Number(deliverPrice) === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          setDeliverPrice(String(val));
+                          if (deliverError) setDeliverError('');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer tabular-nums ${
+                          active
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
+                        }`}
+                      >
+                        {val} د.ت
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={isDelivering}
+                  className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>{isDelivering ? 'جاري التسليم والتسجيل...' : 'تأكيد التسليم والتسجيل في الكاسة'}</span>
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isDelivering}
+                    onClick={e => handleConfirmDeliver(e, true)}
+                    className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                  >
+                    تسليم بدون مبلغ (إرجاع)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDelivering}
+                    onClick={closeDeliverModal}
+                    className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Repair Receipt Modal */}
+      <RepairReceiptModal ticket={receiptTicket} onClose={closeReceiptModal} />
+    </div>
+  );
+});

@@ -286,10 +286,31 @@ Return strictly the candidates array adhering to the schema.`;
 
   // Vite middleware for development vs static files serving for production
   if (process.env.NODE_ENV !== "production") {
+    const disableHmr = process.env.DISABLE_HMR === "true";
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(disableHmr ? { hmr: false, ws: false } : {}),
+      },
       appType: "spa",
     });
+    if (disableHmr) {
+      app.get("/@vite/client", async (req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest(req.originalUrl || "/@vite/client");
+          if (!transformed) return next();
+          const code = transformed.code.replace(
+            /transport\.connect\(createHMRHandler\(handleMessage\)\);?/,
+            "/* HMR WebSocket disabled */"
+          );
+          res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache");
+          return res.send(code);
+        } catch {
+          return next();
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
