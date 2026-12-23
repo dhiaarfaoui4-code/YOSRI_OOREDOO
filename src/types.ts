@@ -56,6 +56,7 @@ export interface Debt {
   amount: number;
   paid: number;
   date: string;
+  dueDate?: string; // تاريخ خلاص الدين (YYYY-MM-DD)
   status: 'open' | 'paid';
 }
 
@@ -244,6 +245,7 @@ export interface PendingSale {
   customerName?: string;
   customerPhone?: string;
   initialPayment?: string;
+  dueDate?: string;
   status: PendingSaleStatus;
   stockSteps?: PendingStockStep[];
 }

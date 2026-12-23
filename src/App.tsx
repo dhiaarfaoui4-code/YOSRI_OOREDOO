@@ -6,7 +6,7 @@ import {
   Pencil, Image as ImageIcon, Sparkles, Zap, CornerDownLeft,
   Moon, Sun, Laptop, Users, UserCheck, Merge, ChevronDown, ChevronUp,
   AlertCircle, HelpCircle, Layers, ArrowDownRight, UserPlus, PhoneCall,
-  MessageCircle, Link2, Briefcase, Building2
+  MessageCircle, Link2, Briefcase, Building2, Calendar, AlertTriangle
 } from 'lucide-react';
 import { 
   Item, Sale, OtherIncome, Debt, DebtLine, CardStockEntry, Expense, 
@@ -37,7 +37,8 @@ import { RepairsTab, AddRepairPayload } from './components/RepairsTab';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
   groupDebtsByCustomer, findCustomerSuggestionsFromGroups, assessCustomerSimilarity,
-  CustomerDebtGroup, CustomerSuggestion
+  CustomerDebtGroup, CustomerSuggestion,
+  getTodayISO, getDebtDueStatus, getDaysOverdue
 } from './utils/customerDebtMatcher';
 
 const APP_NORM_ARABIC_CACHE = new Map<string, string>();
@@ -544,6 +545,7 @@ export default function App() {
   const [invoiceCustomerPhone, setInvoiceCustomerPhone] = useState('');
   const [invoiceIsDebt, setInvoiceIsDebt] = useState(false);
   const [invoiceInitialPayment, setInvoiceInitialPayment] = useState('');
+  const [invoiceDueDate, setInvoiceDueDate] = useState('');
 
   // Searches
   const sellSearchInputRef = useRef<HTMLInputElement>(null);
@@ -864,7 +866,7 @@ export default function App() {
 
     for (const pending of pendingList) {
       try {
-        const { transactionId, date, cart: pendingCart, grandTotal, isDebt, customerName, customerPhone, initialPayment, status } = pending;
+        const { transactionId, date, cart: pendingCart, grandTotal, isDebt, customerName, customerPhone, initialPayment, dueDate, status } = pending;
         
         // 1. If in rollback state, attempt completing the reversal
         if (status === 'rollback_in_progress') {
@@ -960,6 +962,7 @@ export default function App() {
               amount: grandTotal,
               paid: initialPayVal,
               date,
+              dueDate: dueDate || undefined,
               status: (initialPayVal >= grandTotal - 0.001) ? 'paid' : 'open'
             };
 
@@ -1975,7 +1978,8 @@ export default function App() {
     customerName: string,
     amount: number,
     note: string,
-    phone?: string
+    phone?: string,
+    dueDate?: string
   ) => {
     try {
       if (telegramConfig.enabled === false || !telegramConfig.botToken || !telegramConfig.chatId) {
@@ -2001,6 +2005,11 @@ export default function App() {
         msg += `<b>📞 الهاتف:</b> <code>${cleanPhone}</code>\n`;
       }
       msg += `<b>💰 قيمة الدين:</b> <code>${amount.toFixed(3)}</code> د.ت\n`;
+      if (dueDate) {
+        const [y, m, d] = dueDate.split('-');
+        const displayDue = d && m && y ? `${d}/${m}/${y}` : dueDate;
+        msg += `<b>⏰ تاريخ الخلاص:</b> <code>${escapeHTML(displayDue)}</code>\n`;
+      }
       msg += `<b>📝 ملاحظة:</b> ${cleanNote}\n`;
       msg += `<b>📅 التاريخ:</b> ${formattedDate}\n`;
 
@@ -2971,8 +2980,8 @@ export default function App() {
   };
 
   // ---- 5. Debt Actions ----
-  const handleAddManualDebt = async (data: { name: string; phone: string; amount: string; note: string }): Promise<boolean> => {
-    const { name, phone, amount, note } = data;
+  const handleAddManualDebt = async (data: { name: string; phone: string; amount: string; note: string; dueDate?: string }): Promise<boolean> => {
+    const { name, phone, amount, note, dueDate } = data;
     if (!name) {
       triggerToast('❌ أدخل اسم الحريف');
       return false;
@@ -2982,6 +2991,7 @@ export default function App() {
       triggerToast('❌ أدخل مبلغاً صحيحاً');
       return false;
     }
+    const cleanDueDate = dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate.trim()) ? dueDate.trim() : undefined;
 
     const debt: Debt = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -2991,20 +3001,43 @@ export default function App() {
       amount: amtVal,
       paid: 0,
       date: new Date().toISOString(),
+      dueDate: cleanDueDate,
       status: 'open'
     };
 
     const ok = await putWithOutbox(`/debts/${debt.id}.json`, debt);
     if (ok.success) {
       triggerToast('✅ تم تسجيل الدين اليدوي بنجاح');
-      logAudit('sale', `تسجيل دين يدوي على ${name}: ${amtVal} د.ت`);
+      logAudit('sale', `تسجيل دين يدوي على ${name}: ${amtVal} د.ت${cleanDueDate ? ` (أجل الخلاص: ${cleanDueDate})` : ''}`);
       
       // Trigger Telegram Notification for manual debt
-      triggerTelegramDebtNotification(name, amtVal, note || 'دين يدوي', phone || undefined);
+      triggerTelegramDebtNotification(name, amtVal, note || 'دين يدوي', phone || undefined, cleanDueDate);
 
       loadAllData();
       return true;
     }
+    return false;
+  };
+
+  const handleUpdateDebtDueDate = async (debtId: string, dueDate: string): Promise<boolean> => {
+    const target = debts.find(d => d.id === debtId);
+    if (!target) return false;
+    const cleanDue = dueDate.trim();
+    if (cleanDue && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDue)) {
+      triggerToast('❌ صيغة تاريخ الخلاص غير صحيحة');
+      return false;
+    }
+    const prevDueDate = target.dueDate;
+    setDebts(prev => prev.map(d => (d.id === debtId ? { ...d, dueDate: cleanDue || undefined } : d)));
+    const ok = await patchWithOutbox(`/debts/${debtId}.json`, { dueDate: cleanDue || null });
+    if (ok.success) {
+      triggerToast(cleanDue ? `✅ تم تحديث تاريخ خلاص الدين (${cleanDue})` : '✅ تم مسح تاريخ خلاص الدين');
+      logAudit('edit', `تحديث تاريخ خلاص دين ${target.customerName}: ${cleanDue || 'بدون موعد'}`);
+      return true;
+    }
+    // Rollback on failure
+    setDebts(prev => prev.map(d => (d.id === debtId ? { ...d, dueDate: prevDueDate } : d)));
+    triggerToast('❌ تعذر حفظ تاريخ الخلاص، تحقق من الاتصال');
     return false;
   };
 
@@ -4295,6 +4328,7 @@ export default function App() {
       customerName: invoiceCustomerName,
       customerPhone: invoiceCustomerPhone,
       initialPayment: invoiceInitialPayment,
+      dueDate: invoiceDueDate || undefined,
       status: 'created',
       stockSteps,
       createdAt: Date.now()
@@ -4500,6 +4534,7 @@ export default function App() {
           amount: grandTotal,
           paid: initialPayVal,
           date,
+          dueDate: invoiceDueDate || undefined,
           status: (initialPayVal >= grandTotal - 0.001) ? 'paid' : 'open'
         };
 
@@ -4540,7 +4575,7 @@ export default function App() {
         logAudit('sale', `فاتورة مبيعات بالدين للحريف ${invoiceCustomerName}: المجموع ${grandTotal} د.ت (تسبيق: ${initialPayVal} د.ت - المتبقي: ${remainingDebt} د.ت)`);
         triggerToast(`🧾 تم حفظ الدين على ${invoiceCustomerName} (تسبيق: ${initialPayVal.toFixed(3)} د.ت | متبقي: ${remainingDebt.toFixed(3)} د.ت)`);
         
-        triggerTelegramDebtNotification(invoiceCustomerName, remainingDebt, `تسبيق: ${initialPayVal.toFixed(3)} د.ت | ${cart.map(c => c.label).join(' + ')}`, invoiceCustomerPhone || undefined);
+        triggerTelegramDebtNotification(invoiceCustomerName, remainingDebt, `تسبيق: ${initialPayVal.toFixed(3)} د.ت | ${cart.map(c => c.label).join(' + ')}`, invoiceCustomerPhone || undefined, invoiceDueDate || undefined);
       } else {
         const createdSales: Sale[] = [];
         const createdIncomes: OtherIncome[] = [];
@@ -4635,6 +4670,7 @@ export default function App() {
       setInvoiceCustomerName('');
       setInvoiceCustomerPhone('');
       setInvoiceInitialPayment('');
+      setInvoiceDueDate('');
       setInvoiceIsDebt(false);
       loadAllData();
     } catch (err) {
@@ -5432,6 +5468,168 @@ export default function App() {
     return groupDebtsByCustomer(debts);
   }, [debts]);
 
+  // Keep a local-calendar day marker so overdue badge & alerts refresh past midnight
+  const [overdueCheckDay, setOverdueCheckDay] = useState<string>(() => getTodayISO());
+  useEffect(() => {
+    const syncDay = () => {
+      const next = getTodayISO();
+      setOverdueCheckDay(prev => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncDay, 60_000);
+    window.addEventListener('focus', syncDay);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDay);
+    };
+  }, []);
+
+  const overdueOpenDebts = useMemo(() => {
+    return debts.filter(d => {
+      if (d.status !== 'open') return false;
+      const rem = Math.max(0, roundTND((d.amount || 0) - (d.paid || 0)));
+      if (rem <= 0.001) return false;
+      return getDebtDueStatus(d.dueDate, overdueCheckDay) === 'overdue';
+    });
+  }, [debts, overdueCheckDay]);
+
+  const overdueDebtsCount = overdueOpenDebts.length;
+
+  // Send one-time overdue debt notifications (Telegram + WhatsApp + in-app toast) per debtId:dueDate:channel
+  const isNotifyingOverdueRef = useRef(false);
+  const failedOverdueAttemptRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!currentRole || overdueOpenDebts.length === 0 || isNotifyingOverdueRef.current) return;
+
+    const STORAGE_KEY = 'yosri_notified_overdue_debts_v1';
+    let notifiedMap: Record<string, string> = {};
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') notifiedMap = parsed;
+      }
+    } catch {
+      notifiedMap = {};
+    }
+
+    const canSendTelegram =
+      telegramConfig.enabled !== false &&
+      Boolean(telegramConfig.botToken && telegramConfig.chatId);
+    const canSendWhatsApp =
+      whatsappConfig.enabled !== false &&
+      Boolean(whatsappConfig.apiKey && whatsappConfig.phone);
+
+    const newForUi = overdueOpenDebts.filter(d => notifiedMap[`ui:${d.id}`] !== d.dueDate);
+    const newForTelegram = canSendTelegram
+      ? overdueOpenDebts.filter(
+          d =>
+            notifiedMap[`tg:${d.id}`] !== d.dueDate &&
+            !failedOverdueAttemptRef.current.has(`tg:${d.id}:${d.dueDate}`)
+        )
+      : [];
+    const newForWhatsApp = canSendWhatsApp
+      ? overdueOpenDebts.filter(
+          d =>
+            notifiedMap[`wa:${d.id}`] !== d.dueDate &&
+            !failedOverdueAttemptRef.current.has(`wa:${d.id}:${d.dueDate}`)
+        )
+      : [];
+
+    if (newForUi.length === 0 && newForTelegram.length === 0 && newForWhatsApp.length === 0) {
+      return;
+    }
+
+    const saveNotifiedMap = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(notifiedMap));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    const formatDueDisplay = (dueDate?: string) => {
+      if (!dueDate) return '—';
+      const [y, m, d] = dueDate.split('-');
+      return d && m && y ? `${d}/${m}/${y}` : dueDate;
+    };
+
+    isNotifyingOverdueRef.current = true;
+    (async () => {
+      try {
+        // 1. In-app toast alert (once per debtId:dueDate)
+        if (newForUi.length > 0) {
+          const totalOverdueAmt = newForUi.reduce(
+            (sum, d) => sum + Math.max(0, roundTND((d.amount || 0) - (d.paid || 0))),
+            0
+          );
+          if (newForUi.length === 1) {
+            const d = newForUi[0];
+            const rem = Math.max(0, roundTND((d.amount || 0) - (d.paid || 0)));
+            const days = getDaysOverdue(d.dueDate, overdueCheckDay);
+            triggerToast(`⏰ دين فات أجله: ${d.customerName} (${rem.toFixed(3)} د.ت — متأخر منذ ${days} يوم)`);
+          } else {
+            triggerToast(`⏰ تنبيه: ${newForUi.length} ديون فات أجل خلاصها (المجموع ${totalOverdueAmt.toFixed(3)} د.ت)`);
+          }
+          newForUi.forEach(d => {
+            if (d.dueDate) notifiedMap[`ui:${d.id}`] = d.dueDate;
+          });
+          saveNotifiedMap();
+        }
+
+        // 2. Telegram summary (same channel/helper as sales notifications)
+        if (newForTelegram.length > 0) {
+          let tgMsg = `<b>⏰ تنبيه: ديون فات أجل خلاصها!</b>\n\n`;
+          newForTelegram.forEach(d => {
+            const rem = Math.max(0, roundTND((d.amount || 0) - (d.paid || 0)));
+            const days = getDaysOverdue(d.dueDate, overdueCheckDay);
+            tgMsg += `• <b>${escapeHTML(d.customerName)}</b>`;
+            if (d.customerPhone) tgMsg += ` (<code>${escapeHTML(d.customerPhone)}</code>)`;
+            tgMsg += `\n  المتبقي: <code>${rem.toFixed(3)}</code> د.ت · الموعد: <code>${formatDueDisplay(d.dueDate)}</code> (متأخر ${days} يوم)\n`;
+          });
+          const res = await sendTelegramMessage(telegramConfig.botToken, telegramConfig.chatId, tgMsg, 'HTML');
+          if (res.success) {
+            newForTelegram.forEach(d => {
+              if (d.dueDate) notifiedMap[`tg:${d.id}`] = d.dueDate;
+            });
+            saveNotifiedMap();
+            logAudit('warning', `تم إرسال إشعار تلغرام لـ ${newForTelegram.length} دين فات أجله`);
+          } else {
+            newForTelegram.forEach(d => {
+              if (d.dueDate) failedOverdueAttemptRef.current.add(`tg:${d.id}:${d.dueDate}`);
+            });
+            logAudit('warning', `فشل إرسال إشعار تلغرام للديون المتأخرة: ${res.error || 'خطأ غير معروف'}`);
+          }
+        }
+
+        // 3. WhatsApp summary (same channel/helper as sales notifications)
+        if (newForWhatsApp.length > 0) {
+          let waMsg = `⏰ *تنبيه: ديون فات أجل خلاصها!*\n\n`;
+          newForWhatsApp.forEach(d => {
+            const rem = Math.max(0, roundTND((d.amount || 0) - (d.paid || 0)));
+            const days = getDaysOverdue(d.dueDate, overdueCheckDay);
+            waMsg += `• *${d.customerName}*${d.customerPhone ? ` (${d.customerPhone})` : ''}\n`;
+            waMsg += `  المتبقي: ${rem.toFixed(3)} د.ت · الموعد: ${formatDueDisplay(d.dueDate)} (متأخر ${days} يوم)\n`;
+          });
+          const res = await sendWhatsAppMessage(whatsappConfig.phone, whatsappConfig.apiKey, waMsg);
+          if (res.success) {
+            newForWhatsApp.forEach(d => {
+              if (d.dueDate) notifiedMap[`wa:${d.id}`] = d.dueDate;
+            });
+            saveNotifiedMap();
+            logAudit('warning', `تم إرسال إشعار واتساب لـ ${newForWhatsApp.length} دين فات أجله`);
+          } else {
+            newForWhatsApp.forEach(d => {
+              if (d.dueDate) failedOverdueAttemptRef.current.add(`wa:${d.id}:${d.dueDate}`);
+            });
+            logAudit('warning', `فشل إرسال إشعار واتساب للديون المتأخرة: ${res.error || 'خطأ غير معروف'}`);
+          }
+        }
+      } finally {
+        isNotifyingOverdueRef.current = false;
+      }
+    })();
+  }, [currentRole, overdueOpenDebts, overdueCheckDay, telegramConfig, whatsappConfig]);
+
   const deferredInvoiceCustomerName = useDeferredValue(invoiceCustomerName);
   const deferredInvoiceCustomerPhone = useDeferredValue(invoiceCustomerPhone);
 
@@ -5458,6 +5656,7 @@ export default function App() {
   // Stable handlers for DebtsTab so unrelated App re-renders don't trigger DebtsTab re-renders
   const debtHandlersRef = useRef({
     handleAddManualDebt,
+    handleUpdateDebtDueDate,
     handleEditCustomer,
     handlePayCustomerGroup,
     handlePayDebt,
@@ -5465,13 +5664,18 @@ export default function App() {
   });
   debtHandlersRef.current = {
     handleAddManualDebt,
+    handleUpdateDebtDueDate,
     handleEditCustomer,
     handlePayCustomerGroup,
     handlePayDebt,
     handleDeleteDebt
   };
   const stableOnAddManualDebt = useCallback(
-    (data: { name: string; phone: string; amount: string; note: string }) => debtHandlersRef.current.handleAddManualDebt(data),
+    (data: { name: string; phone: string; amount: string; note: string; dueDate?: string }) => debtHandlersRef.current.handleAddManualDebt(data),
+    []
+  );
+  const stableOnUpdateDebtDueDate = useCallback(
+    (debtId: string, dueDate: string) => debtHandlersRef.current.handleUpdateDebtDueDate(debtId, dueDate),
     []
   );
   const stableOnEditCustomer = useCallback(
@@ -5934,14 +6138,29 @@ export default function App() {
             </button>
             <button 
               onClick={() => setCurrentTab('debts')}
-              className={`flex-1 min-w-[80px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none whitespace-nowrap shrink-0 ${
+              className={`flex-1 min-w-[80px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none whitespace-nowrap shrink-0 tabular-nums ${
                 currentTab === 'debts' 
                   ? 'bg-red-700 text-white shadow-md shadow-red-700/15 scale-[1.03]' 
+                  : overdueDebtsCount > 0
+                  ? 'bg-rose-50 text-rose-800 border border-rose-300 hover:bg-rose-100'
                   : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
               }`}
             >
-              <span>💳</span>
+              <span>{overdueDebtsCount > 0 ? '⏰' : '💳'}</span>
               <span>الديون</span>
+              {overdueDebtsCount > 0 && (
+                <span
+                  className={`inline-flex items-center gap-0.5 text-[10px] font-black px-1.5 py-0.5 rounded-full tabular-nums ${
+                    currentTab === 'debts'
+                      ? 'bg-white text-rose-700'
+                      : 'bg-rose-600 text-white'
+                  }`}
+                  title={`${overdueDebtsCount} ديون فات أجل خلاصها`}
+                >
+                  <AlertTriangle size={9} />
+                  {overdueDebtsCount}
+                </span>
+              )}
             </button>
             <button 
               onClick={() => setCurrentTab('repairs')}
@@ -7897,6 +8116,57 @@ export default function App() {
                                 </div>
                               );
                             })()}
+
+                            <div className="pt-2 border-t border-amber-200/70 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <label className="text-[10px] font-bold text-amber-900 flex items-center gap-1">
+                                  <Calendar size={11} />
+                                  <span>تاريخ خلاص الدين (اختياري)</span>
+                                </label>
+                                {invoiceDueDate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setInvoiceDueDate('')}
+                                    className="text-[10px] text-amber-800 hover:text-rose-700 font-bold cursor-pointer"
+                                  >
+                                    مسح
+                                  </button>
+                                )}
+                              </div>
+                              <input
+                                type="date"
+                                dir="ltr"
+                                value={invoiceDueDate}
+                                onChange={e => setInvoiceDueDate(e.target.value)}
+                                className="w-full bg-white border border-amber-300 text-amber-950 font-mono font-bold px-2 py-1.5 rounded-lg text-xs tabular-nums focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                              />
+                              <div className="flex items-center gap-1 flex-wrap">
+                                {[
+                                  { label: '+7 أيام', days: 7 },
+                                  { label: '+15 يوم', days: 15 },
+                                  { label: '+30 يوم', days: 30 }
+                                ].map(preset => {
+                                  const dt = new Date();
+                                  dt.setDate(dt.getDate() + preset.days);
+                                  const target = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                                  const isSelected = invoiceDueDate === target;
+                                  return (
+                                    <button
+                                      key={preset.days}
+                                      type="button"
+                                      onClick={() => setInvoiceDueDate(target)}
+                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                                        isSelected
+                                          ? 'bg-amber-700 text-white border-amber-700'
+                                          : 'bg-white hover:bg-amber-100 text-amber-900 border-amber-300'
+                                      }`}
+                                    >
+                                      {preset.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -8061,6 +8331,7 @@ export default function App() {
                 paidDebts={paidDebts}
                 currentRole={currentRole}
                 onAddManualDebt={stableOnAddManualDebt}
+                onUpdateDebtDueDate={stableOnUpdateDebtDueDate}
                 onEditCustomer={stableOnEditCustomer}
                 onPayCustomerGroup={stableOnPayCustomerGroup}
                 onPayDebt={stableOnPayDebt}

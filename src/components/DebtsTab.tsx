@@ -2,7 +2,7 @@ import React, { useState, useMemo, useDeferredValue, useCallback, useEffect } fr
 import {
   Plus, AlertCircle, UserCheck, CreditCard, Users, Layers, Search,
   CheckCircle, Pencil, PhoneCall, Merge, Check, ChevronDown, ChevronUp, Trash2,
-  ArrowUpDown
+  ArrowUpDown, Calendar, AlertTriangle, X
 } from 'lucide-react';
 import { Debt, AppRole } from '../types';
 import {
@@ -10,7 +10,11 @@ import {
   DebtSortOption,
   findCustomerSuggestionsFromGroups,
   sortCustomerDebtGroups,
-  sortIndividualDebts
+  sortIndividualDebts,
+  getTodayISO,
+  getDebtDueStatus,
+  getDaysOverdue,
+  getGroupDueInfo
 } from '../utils/customerDebtMatcher';
 
 const VALID_SORT_OPTIONS: readonly DebtSortOption[] = [
@@ -44,6 +48,21 @@ function formatDateTN(dateStr?: string): string {
   if (!dateStr) return '—';
   const d = new Date(dateStr);
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('fr-TN');
+}
+
+function formatDueDateTN(dueDate?: string): string {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return '—';
+  const [y, m, d] = dueDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function addDaysISO(days: number): string {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + days);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function getDaysElapsed(ts?: number, fallbackDate?: string): number {
@@ -81,14 +100,14 @@ function normalizeArabicFast(str: string): string {
 
 interface ManualDebtFormProps {
   groupedCustomerDebts: CustomerDebtGroup[];
-  onAddManualDebt: (data: { name: string; phone: string; amount: string; note: string }) => Promise<boolean>;
+  onAddManualDebt: (data: { name: string; phone: string; amount: string; note: string; dueDate?: string }) => Promise<boolean>;
 }
 
 const ManualDebtForm: React.FC<ManualDebtFormProps> = React.memo(({
   groupedCustomerDebts,
   onAddManualDebt
 }) => {
-  const [manualDebt, setManualDebt] = useState({ name: '', phone: '', amount: '', note: '' });
+  const [manualDebt, setManualDebt] = useState({ name: '', phone: '', amount: '', note: '', dueDate: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const deferredName = useDeferredValue(manualDebt.name);
@@ -114,9 +133,12 @@ const ManualDebtForm: React.FC<ManualDebtFormProps> = React.memo(({
     if (isSubmitting) return;
     setIsSubmitting(true);
     try {
-      const ok = await onAddManualDebt(manualDebt);
+      const ok = await onAddManualDebt({
+        ...manualDebt,
+        dueDate: manualDebt.dueDate || undefined
+      });
       if (ok) {
-        setManualDebt({ name: '', phone: '', amount: '', note: '' });
+        setManualDebt({ name: '', phone: '', amount: '', note: '', dueDate: '' });
       }
     } finally {
       setIsSubmitting(false);
@@ -230,6 +252,55 @@ const ManualDebtForm: React.FC<ManualDebtFormProps> = React.memo(({
           />
         </div>
 
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[10px] text-stone-500 dark:text-stone-400 font-medium flex items-center gap-1">
+              <Calendar size={11} className="text-rose-600 dark:text-rose-400" />
+              <span>تاريخ خلاص الدين (اختياري)</span>
+            </label>
+            {manualDebt.dueDate && (
+              <button
+                type="button"
+                onClick={() => setManualDebt(prev => ({ ...prev, dueDate: '' }))}
+                className="text-[10px] text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-0.5 cursor-pointer"
+              >
+                <X size={10} /> مسح
+              </button>
+            )}
+          </div>
+          <input
+            type="date"
+            dir="ltr"
+            value={manualDebt.dueDate}
+            onChange={e => setManualDebt(prev => ({ ...prev, dueDate: e.target.value }))}
+            className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-800 dark:text-stone-100 font-mono tabular-nums focus:ring-2 focus:ring-rose-500 focus:outline-none"
+          />
+          <div className="flex items-center gap-1 flex-wrap">
+            {[
+              { label: '+7 أيام', days: 7 },
+              { label: '+15 يوم', days: 15 },
+              { label: '+30 يوم', days: 30 }
+            ].map(preset => {
+              const target = addDaysISO(preset.days);
+              const isSelected = manualDebt.dueDate === target;
+              return (
+                <button
+                  key={preset.days}
+                  type="button"
+                  onClick={() => setManualDebt(prev => ({ ...prev, dueDate: target }))}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-rose-700 text-white border-rose-700'
+                      : 'bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <button
           type="submit"
           disabled={isSubmitting}
@@ -242,10 +313,114 @@ const ManualDebtForm: React.FC<ManualDebtFormProps> = React.memo(({
   );
 });
 
+interface DebtDueDateEditorProps {
+  debtId: string;
+  currentDueDate?: string;
+  isEditing: boolean;
+  editingValue: string;
+  isSaving: boolean;
+  onStartEdit: (debtId: string, currentDueDate?: string) => void;
+  onChangeValue: (val: string) => void;
+  onSave: (debtId: string, val: string) => void;
+  onCancel: () => void;
+}
+
+const DebtDueDateEditor: React.FC<DebtDueDateEditorProps> = ({
+  debtId,
+  currentDueDate,
+  isEditing,
+  editingValue,
+  isSaving,
+  onStartEdit,
+  onChangeValue,
+  onSave,
+  onCancel
+}) => {
+  if (!isEditing) {
+    return (
+      <button
+        type="button"
+        onClick={() => onStartEdit(debtId, currentDueDate)}
+        className="inline-flex items-center gap-1 text-[10px] font-bold text-stone-500 hover:text-rose-700 dark:text-stone-400 dark:hover:text-rose-300 underline decoration-dotted underline-offset-2 cursor-pointer transition-colors"
+        title={currentDueDate ? 'تعديل تاريخ خلاص الدين' : 'تحديد تاريخ خلاص الدين'}
+      >
+        <Calendar size={10} />
+        <span>{currentDueDate ? 'تعديل الموعد' : 'تحديد موعد الخلاص'}</span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="mt-1.5 p-2 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 space-y-1.5 shadow-xs">
+      <div className="flex items-center gap-1.5 flex-wrap">
+        <input
+          type="date"
+          dir="ltr"
+          value={editingValue}
+          onChange={e => onChangeValue(e.target.value)}
+          disabled={isSaving}
+          className="bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-600 rounded-lg px-2 py-1 text-[11px] font-mono tabular-nums text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-rose-500 focus:outline-none"
+        />
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={() => onSave(debtId, editingValue)}
+          className="bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
+        >
+          {isSaving ? '...' : 'حفظ'}
+        </button>
+        {currentDueDate && (
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => onSave(debtId, '')}
+            className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
+          >
+            مسح
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={onCancel}
+          className="text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 font-bold px-1.5 py-1 text-[10px] cursor-pointer"
+        >
+          إلغاء
+        </button>
+      </div>
+      <div className="flex items-center gap-1 flex-wrap">
+        {[
+          { label: '+7 أيام', days: 7 },
+          { label: '+15 يوم', days: 15 },
+          { label: '+30 يوم', days: 30 }
+        ].map(preset => (
+          <button
+            key={preset.days}
+            type="button"
+            disabled={isSaving}
+            onClick={() => onChangeValue(addDaysISO(preset.days))}
+            className="px-1.5 py-0.5 rounded bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 text-[9px] font-bold cursor-pointer"
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 interface DebtCustomerGroupCardProps {
   group: CustomerDebtGroup;
+  todayISO: string;
   isExpanded: boolean;
   currentRole: AppRole;
+  editingDueId: string | null;
+  editingDueValue: string;
+  isSavingDue: boolean;
+  onStartEditDue: (debtId: string, currentDueDate?: string) => void;
+  onChangeDueValue: (val: string) => void;
+  onSaveDue: (debtId: string, val: string) => void;
+  onCancelEditDue: () => void;
   onToggleExpand: (groupId: string) => void;
   onEditCustomer: (group: CustomerDebtGroup) => void;
   onPayCustomerGroup: (group: CustomerDebtGroup, isFullPayment: boolean) => void;
@@ -255,8 +430,16 @@ interface DebtCustomerGroupCardProps {
 
 const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo(({
   group,
+  todayISO,
   isExpanded,
   currentRole,
+  editingDueId,
+  editingDueValue,
+  isSavingDue,
+  onStartEditDue,
+  onChangeDueValue,
+  onSaveDue,
+  onCancelEditDue,
   onToggleExpand,
   onEditCustomer,
   onPayCustomerGroup,
@@ -268,16 +451,29 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
   const latestOpenDisplay = formatDateTN(group.latestOpenDate || group.latestDate);
   const daysSinceOldest = getDaysElapsed(group.oldestOpenTs, group.oldestOpenDate || group.oldestDate);
   const hasDistinctOpenDates = group.openDebts.length > 1 && oldestOpenDisplay !== latestOpenDisplay;
+  const dueInfo = getGroupDueInfo(group, todayISO);
+
+  const cardToneClass = dueInfo.hasOverdue
+    ? 'bg-rose-50/85 dark:bg-rose-950/35 hover:bg-rose-50 dark:hover:bg-rose-950/45 border-rose-300 dark:border-rose-700/80 ring-1 ring-rose-200/80 dark:ring-rose-800/40'
+    : dueInfo.hasDueToday
+    ? 'bg-amber-50/55 dark:bg-amber-950/20 hover:bg-amber-50/80 dark:hover:bg-amber-950/30 border-amber-300 dark:border-amber-700/70'
+    : 'bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/60 dark:hover:bg-stone-800 border-stone-200/80 dark:border-stone-700/80';
 
   return (
-    <div className="p-3.5 bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/60 dark:hover:bg-stone-800 rounded-2xl border border-stone-200/80 dark:border-stone-700/80 transition-all space-y-2.5">
+    <div className={`p-3.5 rounded-2xl border transition-all space-y-2.5 ${cardToneClass}`}>
       {/* Group Top Row: Customer info & Total Balance */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <div className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
-              <span className="w-6 h-6 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 flex items-center justify-center text-xs font-black">
-                👤
+              <span
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${
+                  dueInfo.hasOverdue
+                    ? 'bg-rose-200 dark:bg-rose-900/80 text-rose-800 dark:text-rose-200'
+                    : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {dueInfo.hasOverdue ? <AlertTriangle size={13} /> : '👤'}
               </span>
               <span>{group.canonicalName}</span>
               {currentRole === 'manager' && (
@@ -291,6 +487,23 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                 </button>
               )}
             </div>
+
+            {dueInfo.hasOverdue && (
+              <span className="inline-flex items-center gap-1 bg-rose-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums shadow-xs">
+                <AlertTriangle size={10} />
+                <span>
+                  فات الأجل منذ {dueInfo.overdueDays} يوم
+                  {dueInfo.overdueCount > 1 ? ` (${dueInfo.overdueCount} ديون)` : ''}
+                </span>
+              </span>
+            )}
+
+            {!dueInfo.hasOverdue && dueInfo.hasDueToday && (
+              <span className="inline-flex items-center gap-1 bg-amber-500 text-white font-black px-2 py-0.5 rounded-full text-[10px]">
+                <Calendar size={10} />
+                <span>يحل الخلاص اليوم</span>
+              </span>
+            )}
 
             {group.openDebts.length > 1 && (
               <span className="bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 font-extrabold px-2 py-0.5 rounded-full text-[10px] tabular-nums">
@@ -333,6 +546,23 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                 </span>
               </>
             )}
+            {dueInfo.earliestDueDate && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`inline-flex items-center gap-1 font-bold ${
+                    dueInfo.hasOverdue
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : dueInfo.hasDueToday
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-stone-600 dark:text-stone-300'
+                  }`}
+                >
+                  <Calendar size={10} />
+                  تاريخ الخلاص: <span dir="ltr" className="inline-block font-mono">{formatDueDateTN(dueInfo.earliestDueDate)}</span>
+                </span>
+              </>
+            )}
           </div>
 
           {/* Smart Multiple Names / Fuzzy Cluster Alert */}
@@ -356,8 +586,10 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
         {/* Right side: Amount & Settle Actions */}
         <div className="flex items-center gap-2 self-end sm:self-auto">
           <div className="text-right">
-            <div className="text-[10px] text-stone-400">إجمالي المتبقي</div>
-            <div className="font-mono tabular-nums text-base font-black text-rose-700 dark:text-rose-400">
+            <div className={`text-[10px] ${dueInfo.hasOverdue ? 'text-rose-700/80 dark:text-rose-300/80 font-bold' : 'text-stone-400'}`}>
+              إجمالي المتبقي
+            </div>
+            <div className={`font-mono tabular-nums text-base font-black ${dueInfo.hasOverdue ? 'text-rose-800 dark:text-rose-300' : 'text-rose-700 dark:text-rose-400'}`}>
               {group.totalRemaining.toFixed(3)} د.ت
             </div>
           </div>
@@ -365,7 +597,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
       </div>
 
       {/* Customer Group Actions Bar */}
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-200/60 dark:border-stone-700/60 flex-wrap">
+      <div className={`flex items-center justify-between gap-2 pt-2 border-t flex-wrap ${dueInfo.hasOverdue ? 'border-rose-200/80 dark:border-rose-800/50' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -399,7 +631,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
 
       {/* Expanded Itemized Debt Records for this customer */}
       {isExpanded && (
-        <div className="pt-2 border-t border-stone-200/60 dark:border-stone-700/60 space-y-2 animate-fade-in">
+        <div className={`pt-2 border-t space-y-2 animate-fade-in ${dueInfo.hasOverdue ? 'border-rose-200/80 dark:border-rose-800/50' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
           <div className="text-[10px] font-bold text-stone-500 dark:text-stone-400 flex items-center justify-between">
             <span>سجل الديون الفردية الخاصة بـ "{group.canonicalName}":</span>
             {group.paidDebts.length > 0 && (
@@ -412,18 +644,24 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
             {group.debts.map((d, dIdx) => {
               const dRemaining = Math.max(0, roundTND3(d.amount - d.paid));
               const isPaid = d.status === 'paid' || dRemaining <= 0.001;
+              const dueStatus = isPaid ? 'none' : getDebtDueStatus(d.dueDate, todayISO);
+              const overdueDays = dueStatus === 'overdue' ? getDaysOverdue(d.dueDate, todayISO) : 0;
+
+              const rowToneClass = isPaid
+                ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-800/40 opacity-75'
+                : dueStatus === 'overdue'
+                ? 'bg-rose-100/75 dark:bg-rose-950/55 border-rose-300 dark:border-rose-700/80'
+                : dueStatus === 'due_today'
+                ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700/70'
+                : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700';
 
               return (
                 <div
                   key={d.id || dIdx}
-                  className={`p-2 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
-                    isPaid
-                      ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-800/40 opacity-75'
-                      : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700'
-                  }`}
+                  className={`p-2 rounded-xl text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-2 border ${rowToneClass}`}
                 >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-0.5 flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-stone-800 dark:text-stone-200 text-xs">
                         {d.note || 'دين'}
                       </span>
@@ -437,22 +675,60 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                           مخلص بالكامل ✅
                         </span>
                       )}
+                      {dueStatus === 'overdue' && (
+                        <span className="inline-flex items-center gap-0.5 text-[9px] bg-rose-600 text-white font-black px-1.5 py-0.5 rounded-full tabular-nums">
+                          <AlertTriangle size={9} /> فات الأجل منذ {overdueDays} يوم
+                        </span>
+                      )}
+                      {dueStatus === 'due_today' && (
+                        <span className="inline-flex items-center gap-0.5 text-[9px] bg-amber-500 text-white font-black px-1.5 py-0.5 rounded-full">
+                          <Calendar size={9} /> يحل الخلاص اليوم
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[10px] text-stone-400">
-                      التاريخ: <span dir="ltr" className="inline-block">{new Date(d.date).toLocaleDateString('fr-TN')}</span>
+                    <div className="text-[10px] text-stone-500 dark:text-stone-400 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
+                      <span>
+                        التاريخ: <span dir="ltr" className="inline-block font-mono">{new Date(d.date).toLocaleDateString('fr-TN')}</span>
+                      </span>
                       {d.customerPhone && (
-                        <>
-                          {' • 📞 '}
-                          <span dir="ltr" className="inline-block font-mono">{d.customerPhone}</span>
-                        </>
+                        <span>
+                          📞 <span dir="ltr" className="inline-block font-mono">{d.customerPhone}</span>
+                        </span>
+                      )}
+                      {d.dueDate && (
+                        <span
+                          className={`inline-flex items-center gap-1 font-bold ${
+                            dueStatus === 'overdue'
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : dueStatus === 'due_today'
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-stone-600 dark:text-stone-300'
+                          }`}
+                        >
+                          <Calendar size={10} />
+                          الخلاص: <span dir="ltr" className="inline-block font-mono">{formatDueDateTN(d.dueDate)}</span>
+                        </span>
+                      )}
+                      {!isPaid && (
+                        <DebtDueDateEditor
+                          debtId={d.id}
+                          currentDueDate={d.dueDate}
+                          isEditing={editingDueId === d.id}
+                          editingValue={editingDueValue}
+                          isSaving={isSavingDue}
+                          onStartEdit={onStartEditDue}
+                          onChangeValue={onChangeDueValue}
+                          onSave={onSaveDue}
+                          onCancel={onCancelEditDue}
+                        />
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-end sm:self-auto">
-                    <div className="text-right font-mono text-xs font-bold">
+                  <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                    <div className="text-right font-mono text-xs font-bold tabular-nums">
                       <span className="text-stone-400 text-[10px]">الأصل: {d.amount.toFixed(3)}</span>{' '}
-                      <span className={isPaid ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400"}>
+                      <span className={isPaid ? "text-emerald-700 dark:text-emerald-400" : dueStatus === 'overdue' ? "text-rose-800 dark:text-rose-300" : "text-rose-700 dark:text-rose-400"}>
                         المتبقي: {dRemaining.toFixed(3)} د.ت
                       </span>
                     </div>
@@ -505,7 +781,8 @@ export interface DebtsTabProps {
   totalOwed: number;
   paidDebts: Debt[];
   currentRole: AppRole;
-  onAddManualDebt: (data: { name: string; phone: string; amount: string; note: string }) => Promise<boolean>;
+  onAddManualDebt: (data: { name: string; phone: string; amount: string; note: string; dueDate?: string }) => Promise<boolean>;
+  onUpdateDebtDueDate: (debtId: string, dueDate: string) => Promise<boolean>;
   onEditCustomer: (group: CustomerDebtGroup) => void;
   onPayCustomerGroup: (group: CustomerDebtGroup, isFullPayment: boolean) => void;
   onPayDebt: (debtId: string, fullPayment: boolean) => void;
@@ -522,6 +799,7 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
   paidDebts,
   currentRole,
   onAddManualDebt,
+  onUpdateDebtDueDate,
   onEditCustomer,
   onPayCustomerGroup,
   onPayDebt,
@@ -535,6 +813,48 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
   const [expandedCustomerGroups, setExpandedCustomerGroups] = useState<Record<string, boolean>>({});
   const [groupedLimit, setGroupedLimit] = useState(INITIAL_GROUPED_LIMIT);
   const [listLimit, setListLimit] = useState(INITIAL_LIST_LIMIT);
+
+  const [todayISO, setTodayISO] = useState<string>(() => getTodayISO());
+  const [editingDueId, setEditingDueId] = useState<string | null>(null);
+  const [editingDueValue, setEditingDueValue] = useState('');
+  const [isSavingDue, setIsSavingDue] = useState(false);
+
+  // Refresh local date marker periodically so overdue state flips cleanly past midnight
+  useEffect(() => {
+    const syncDate = () => {
+      const next = getTodayISO();
+      setTodayISO(prev => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncDate, 60_000);
+    window.addEventListener('focus', syncDate);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDate);
+    };
+  }, []);
+
+  const handleStartEditDue = useCallback((debtId: string, currentDueDate?: string) => {
+    setEditingDueId(debtId);
+    setEditingDueValue(currentDueDate || '');
+  }, []);
+
+  const handleCancelEditDue = useCallback(() => {
+    setEditingDueId(null);
+    setEditingDueValue('');
+  }, []);
+
+  const handleSaveDue = useCallback(async (debtId: string, val: string) => {
+    setIsSavingDue(true);
+    try {
+      const ok = await onUpdateDebtDueDate(debtId, val);
+      if (ok) {
+        setEditingDueId(null);
+        setEditingDueValue('');
+      }
+    } finally {
+      setIsSavingDue(false);
+    }
+  }, [onUpdateDebtDueDate]);
 
   const handleSortChange = useCallback((nextSort: DebtSortOption) => {
     setSortBy(nextSort);
@@ -612,6 +932,33 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
 
     return [...sorted].sort((a, b) => getDebtRank(b) - getDebtRank(a));
   }, [debts, normalizedQuery, rawSearchTrimmed, sortBy]);
+
+  const overdueStats = useMemo(() => {
+    let overdueDebtCount = 0;
+    let overdueTotalAmount = 0;
+    let dueTodayCount = 0;
+    for (const d of debts) {
+      if (d.status !== 'open') continue;
+      const rem = Math.max(0, roundTND3((d.amount || 0) - (d.paid || 0)));
+      if (rem <= 0.001) continue;
+      const status = getDebtDueStatus(d.dueDate, todayISO);
+      if (status === 'overdue') {
+        overdueDebtCount++;
+        overdueTotalAmount += rem;
+      } else if (status === 'due_today') {
+        dueTodayCount++;
+      }
+    }
+    const overdueCustomerCount = groupedCustomerDebts.filter(
+      g => g.totalRemaining > 0.001 && getGroupDueInfo(g, todayISO).hasOverdue
+    ).length;
+    return {
+      overdueDebtCount,
+      overdueCustomerCount,
+      overdueTotalAmount: roundTND3(overdueTotalAmount),
+      dueTodayCount
+    };
+  }, [debts, groupedCustomerDebts, todayISO]);
 
   const visibleCustomerGroups = useMemo(() => {
     return openCustomerGroups.slice(0, groupedLimit);
@@ -748,6 +1095,36 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
             </div>
           </div>
 
+          {/* Overdue & Due-Today Alert Banner */}
+          {overdueStats.overdueDebtCount > 0 && (
+            <div className="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700/80 text-rose-900 dark:text-rose-200 text-xs">
+              <div className="flex items-start sm:items-center gap-2">
+                <AlertTriangle size={16} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div>
+                  <span className="font-black">
+                    تنبيه: {overdueStats.overdueDebtCount} {overdueStats.overdueDebtCount === 1 ? 'دين فات أجله' : 'ديون فات أجلها'}
+                  </span>
+                  <span className="text-[11px] text-rose-800/90 dark:text-rose-300/90 mr-1.5 tabular-nums">
+                    ({overdueStats.overdueCustomerCount} {overdueStats.overdueCustomerCount === 1 ? 'حريف' : 'حرفاء'} · المجموع {overdueStats.overdueTotalAmount.toFixed(3)} د.ت) — تظهر تلقائياً في أول القائمة
+                  </span>
+                </div>
+              </div>
+              {overdueStats.dueTodayCount > 0 && (
+                <span className="text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 tabular-nums">
+                  +{overdueStats.dueTodayCount} يحل اليوم
+                </span>
+              )}
+            </div>
+          )}
+          {overdueStats.overdueDebtCount === 0 && overdueStats.dueTodayCount > 0 && (
+            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 text-xs">
+              <Calendar size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="font-bold tabular-nums">
+                تذكير: يوجد {overdueStats.dueTodayCount} {overdueStats.dueTodayCount === 1 ? 'دين يحل خلاصه اليوم' : 'ديون يحل خلاصها اليوم'}.
+              </span>
+            </div>
+          )}
+
           {/* GROUPED VIEW */}
           {debtViewMode === 'grouped' && (
             <div
@@ -766,8 +1143,16 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                     <DebtCustomerGroupCard
                       key={group.id}
                       group={group}
+                      todayISO={todayISO}
                       isExpanded={!!expandedCustomerGroups[group.id]}
                       currentRole={currentRole}
+                      editingDueId={editingDueId}
+                      editingDueValue={editingDueValue}
+                      isSavingDue={isSavingDue}
+                      onStartEditDue={handleStartEditDue}
+                      onChangeDueValue={setEditingDueValue}
+                      onSaveDue={handleSaveDue}
+                      onCancelEditDue={handleCancelEditDue}
                       onToggleExpand={toggleExpandGroup}
                       onEditCustomer={onEditCustomer}
                       onPayCustomerGroup={onPayCustomerGroup}
@@ -810,24 +1195,72 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                 <>
                   {visibleOpenDebts.map((d, idx) => {
                     const remaining = Math.max(0, roundTND3(d.amount - d.paid));
+                    const dueStatus = getDebtDueStatus(d.dueDate, todayISO);
+                    const overdueDays = dueStatus === 'overdue' ? getDaysOverdue(d.dueDate, todayISO) : 0;
+                    const rowTone = dueStatus === 'overdue'
+                      ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/70 dark:hover:bg-rose-950/55 border-rose-300 dark:border-rose-700/80 ring-1 ring-rose-200/70 dark:ring-rose-800/40'
+                      : dueStatus === 'due_today'
+                      ? 'bg-amber-50/70 dark:bg-amber-950/25 hover:bg-amber-50 dark:hover:bg-amber-950/35 border-amber-300 dark:border-amber-700/70'
+                      : 'bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/50 dark:hover:bg-stone-800 border-stone-100 dark:border-stone-700/60';
                     return (
-                      <div key={d.id || idx} className="p-3 bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/50 dark:hover:bg-stone-800 border border-stone-100 dark:border-stone-700/60 rounded-xl transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                        <div>
-                          <div className="font-bold text-stone-900 dark:text-stone-100">{d.customerName}</div>
+                      <div key={d.id || idx} className={`p-3 border rounded-xl transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${rowTone}`}>
+                        <div className="space-y-0.5 flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-stone-900 dark:text-stone-100">{d.customerName}</span>
+                            {dueStatus === 'overdue' && (
+                              <span className="inline-flex items-center gap-1 bg-rose-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums">
+                                <AlertTriangle size={10} /> فات الأجل منذ {overdueDays} يوم
+                              </span>
+                            )}
+                            {dueStatus === 'due_today' && (
+                              <span className="inline-flex items-center gap-1 bg-amber-500 text-white font-black px-2 py-0.5 rounded-full text-[10px]">
+                                <Calendar size={10} /> يحل الخلاص اليوم
+                              </span>
+                            )}
+                          </div>
                           {d.customerPhone && (
                             <div className="text-[10px] text-stone-400 font-mono">
                               📞 <span dir="ltr" className="inline-block font-mono">{d.customerPhone}</span>
                             </div>
                           )}
                           <div className="text-[10px] text-stone-500 dark:text-stone-400 mt-0.5">📝 التفاصيل: {d.note}</div>
-                          <div className="text-[10px] text-stone-400 tabular-nums">
-                            التاريخ: <span dir="ltr" className="inline-block font-mono">{formatDateTN(d.date)}</span>
+                          <div className="text-[10px] text-stone-500 dark:text-stone-400 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
+                            <span>
+                              التاريخ: <span dir="ltr" className="inline-block font-mono">{formatDateTN(d.date)}</span>
+                            </span>
+                            {d.dueDate && (
+                              <span
+                                className={`inline-flex items-center gap-1 font-bold ${
+                                  dueStatus === 'overdue'
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : dueStatus === 'due_today'
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-stone-600 dark:text-stone-300'
+                                }`}
+                              >
+                                <Calendar size={10} />
+                                تاريخ الخلاص: <span dir="ltr" className="inline-block font-mono">{formatDueDateTN(d.dueDate)}</span>
+                              </span>
+                            )}
+                            <DebtDueDateEditor
+                              debtId={d.id}
+                              currentDueDate={d.dueDate}
+                              isEditing={editingDueId === d.id}
+                              editingValue={editingDueValue}
+                              isSaving={isSavingDue}
+                              onStartEdit={handleStartEditDue}
+                              onChangeValue={setEditingDueValue}
+                              onSave={handleSaveDue}
+                              onCancel={handleCancelEditDue}
+                            />
                           </div>
                         </div>
-                        <div className="flex flex-col items-end gap-1.5">
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
                           <div className="font-bold font-mono tabular-nums">
                             <span className="text-stone-400">المجموع: {d.amount.toFixed(3)}</span>{' '}
-                            <span className="text-rose-700 dark:text-rose-400">المتبقي: {remaining.toFixed(3)} د.ت</span>
+                            <span className={dueStatus === 'overdue' ? 'text-rose-800 dark:text-rose-300' : 'text-rose-700 dark:text-rose-400'}>
+                              المتبقي: {remaining.toFixed(3)} د.ت
+                            </span>
                           </div>
                           <div className="flex gap-1.5">
                             <button onClick={() => onPayDebt(d.id, true)} className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer">
