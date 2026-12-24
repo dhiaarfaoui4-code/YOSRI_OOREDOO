@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { RepairTicket, RepairStatus, AppRole } from '../types';
 import { RepairReceiptModal } from './RepairReceiptModal';
+import { PhoneModelInput } from './PhoneModelInput';
+import { rememberPhoneModel } from '../data/phoneModels';
 
 interface FaultItem {
   value: string;
@@ -46,15 +48,6 @@ const FAULT_GROUPS: readonly { title: string; items: readonly FaultItem[] }[] = 
 ];
 
 export const FAULT_SUGGESTIONS: readonly string[] = FAULT_GROUPS.flatMap(g => g.items.map(i => i.value));
-
-const PHONE_MODEL_HINTS: readonly string[] = [
-  'Samsung A12', 'Samsung A14', 'Samsung A15', 'Samsung A24', 'Samsung A32', 'Samsung A51', 'Samsung A52', 'Samsung A54',
-  'iPhone 11', 'iPhone 12', 'iPhone 13', 'iPhone 14', 'iPhone X', 'iPhone XR', 'iPhone 8 Plus',
-  'Redmi Note 11', 'Redmi Note 12', 'Redmi Note 13', 'Redmi 12', 'Redmi 13C', 'Redmi A2',
-  'Infinix Hot 12', 'Infinix Hot 30', 'Infinix Smart 8',
-  'Oppo A17', 'Oppo A18', 'Oppo A57', 'Oppo Reno 8',
-  'Realme C55', 'Realme C67', 'Tecno Spark 10', 'Itel A70', 'Huawei Y9'
-];
 
 const STATUS_META: Record<RepairStatus, { label: string; className: string }> = {
   in_progress: {
@@ -363,6 +356,7 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
         estimatedPrice: parsedPrice
       });
       if (created) {
+        rememberPhoneModel(cleanModel);
         setPhoneModel('');
         setCustomerPhone('');
         setCustomerName('');
@@ -404,22 +398,15 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
           <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">
             نوع الهاتف <span className="text-red-700">*</span>
           </label>
-          <input
-            type="text"
-            list="repair-phone-model-hints"
-            placeholder="مثال: Samsung A12، iPhone 11، Redmi..."
+          <PhoneModelInput
             value={phoneModel}
-            onChange={e => {
-              setPhoneModel(e.target.value);
+            onChange={val => {
+              setPhoneModel(val);
               if (formError) setFormError('');
             }}
+            placeholder="مثال: Samsung A02، Redmi A2، Infinix Hot 8..."
             className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:ring-2 focus:ring-red-700/30 focus:border-red-700 focus:outline-none"
           />
-          <datalist id="repair-phone-model-hints">
-            {PHONE_MODEL_HINTS.map(m => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
         </div>
 
         <div>
@@ -828,6 +815,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
       };
       const ok = await onUpdateRepair(editingTicket.id, updates);
       if (ok) {
+        rememberPhoneModel(cleanModel);
         setEditingTicket(null);
       }
     } finally {
@@ -1037,11 +1025,9 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
             <form onSubmit={handleSaveEdit} className="space-y-3">
               <div>
                 <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">نوع الهاتف</label>
-                <input
-                  type="text"
-                  list="repair-phone-model-hints"
+                <PhoneModelInput
                   value={editModel}
-                  onChange={e => setEditModel(e.target.value)}
+                  onChange={setEditModel}
                   className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:outline-none focus:border-red-700"
                 />
               </div>

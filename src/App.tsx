@@ -34,6 +34,7 @@ import { ShiftHandoverModal } from './components/ShiftHandoverModal';
 import { PayDebtModal, PayDebtModalTarget } from './components/PayDebtModal';
 import { DebtsTab } from './components/DebtsTab';
 import { RepairsTab, AddRepairPayload } from './components/RepairsTab';
+import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './components/SmartDateInput';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
   groupDebtsByCustomer, findCustomerSuggestionsFromGroups, assessCustomerSimilarity,
@@ -8133,22 +8134,15 @@ export default function App() {
                                   </button>
                                 )}
                               </div>
-                              <input
-                                type="date"
-                                dir="ltr"
+                              <SmartDateInput
                                 value={invoiceDueDate}
-                                onChange={e => setInvoiceDueDate(e.target.value)}
+                                onChange={iso => setInvoiceDueDate(iso)}
                                 className="w-full bg-white border border-amber-300 text-amber-950 font-mono font-bold px-2 py-1.5 rounded-lg text-xs tabular-nums focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                                buttonClassName="text-amber-700 hover:text-amber-950"
                               />
                               <div className="flex items-center gap-1 flex-wrap">
-                                {[
-                                  { label: '+7 أيام', days: 7 },
-                                  { label: '+15 يوم', days: 15 },
-                                  { label: '+30 يوم', days: 30 }
-                                ].map(preset => {
-                                  const dt = new Date();
-                                  dt.setDate(dt.getDate() + preset.days);
-                                  const target = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                                {DUE_DATE_PRESETS.map(preset => {
+                                  const target = addDaysISO(preset.days);
                                   const isSelected = invoiceDueDate === target;
                                   return (
                                     <button

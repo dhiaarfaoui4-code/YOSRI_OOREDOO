@@ -16,6 +16,7 @@ import {
   getDaysOverdue,
   getGroupDueInfo
 } from '../utils/customerDebtMatcher';
+import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './SmartDateInput';
 
 const VALID_SORT_OPTIONS: readonly DebtSortOption[] = [
   'highest_amount',
@@ -54,15 +55,6 @@ function formatDueDateTN(dueDate?: string): string {
   if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return '—';
   const [y, m, d] = dueDate.split('-');
   return `${d}/${m}/${y}`;
-}
-
-function addDaysISO(days: number): string {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + days);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
 }
 
 function getDaysElapsed(ts?: number, fallbackDate?: string): number {
@@ -268,19 +260,13 @@ const ManualDebtForm: React.FC<ManualDebtFormProps> = React.memo(({
               </button>
             )}
           </div>
-          <input
-            type="date"
-            dir="ltr"
+          <SmartDateInput
             value={manualDebt.dueDate}
-            onChange={e => setManualDebt(prev => ({ ...prev, dueDate: e.target.value }))}
+            onChange={iso => setManualDebt(prev => ({ ...prev, dueDate: iso }))}
             className="w-full bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs text-stone-800 dark:text-stone-100 font-mono tabular-nums focus:ring-2 focus:ring-rose-500 focus:outline-none"
           />
           <div className="flex items-center gap-1 flex-wrap">
-            {[
-              { label: '+7 أيام', days: 7 },
-              { label: '+15 يوم', days: 15 },
-              { label: '+30 يوم', days: 30 }
-            ].map(preset => {
+            {DUE_DATE_PRESETS.map(preset => {
               const target = addDaysISO(preset.days);
               const isSelected = manualDebt.dueDate === target;
               return (
@@ -352,58 +338,64 @@ const DebtDueDateEditor: React.FC<DebtDueDateEditorProps> = ({
 
   return (
     <div className="mt-1.5 p-2 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 space-y-1.5 shadow-xs">
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <input
-          type="date"
-          dir="ltr"
+      <div className="flex items-start gap-1.5 flex-wrap">
+        <SmartDateInput
           value={editingValue}
-          onChange={e => onChangeValue(e.target.value)}
+          onChange={iso => onChangeValue(iso)}
           disabled={isSaving}
-          className="bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-600 rounded-lg px-2 py-1 text-[11px] font-mono tabular-nums text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-rose-500 focus:outline-none"
+          autoFocus
+          placeholder="DD/MM/YYYY"
+          className="w-40 bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-600 rounded-lg px-2 py-1 text-[11px] font-mono tabular-nums text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-rose-500 focus:outline-none"
         />
-        <button
-          type="button"
-          disabled={isSaving}
-          onClick={() => onSave(debtId, editingValue)}
-          className="bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
-        >
-          {isSaving ? '...' : 'حفظ'}
-        </button>
-        {currentDueDate && (
+        <div className="flex items-center gap-1 pt-0.5">
           <button
             type="button"
             disabled={isSaving}
-            onClick={() => onSave(debtId, '')}
-            className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
+            onClick={() => onSave(debtId, editingValue)}
+            className="bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
           >
-            مسح
+            {isSaving ? '...' : 'حفظ'}
           </button>
-        )}
-        <button
-          type="button"
-          disabled={isSaving}
-          onClick={onCancel}
-          className="text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 font-bold px-1.5 py-1 text-[10px] cursor-pointer"
-        >
-          إلغاء
-        </button>
+          {currentDueDate && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onSave(debtId, '')}
+              className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold px-2 py-1 rounded-lg text-[10px] cursor-pointer"
+            >
+              مسح
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onCancel}
+            className="text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 font-bold px-1.5 py-1 text-[10px] cursor-pointer"
+          >
+            إلغاء
+          </button>
+        </div>
       </div>
       <div className="flex items-center gap-1 flex-wrap">
-        {[
-          { label: '+7 أيام', days: 7 },
-          { label: '+15 يوم', days: 15 },
-          { label: '+30 يوم', days: 30 }
-        ].map(preset => (
-          <button
-            key={preset.days}
-            type="button"
-            disabled={isSaving}
-            onClick={() => onChangeValue(addDaysISO(preset.days))}
-            className="px-1.5 py-0.5 rounded bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 text-[9px] font-bold cursor-pointer"
-          >
-            {preset.label}
-          </button>
-        ))}
+        {DUE_DATE_PRESETS.map(preset => {
+          const target = addDaysISO(preset.days);
+          const isSelected = editingValue === target;
+          return (
+            <button
+              key={preset.days}
+              type="button"
+              disabled={isSaving}
+              onClick={() => onChangeValue(target)}
+              className={`px-1.5 py-0.5 rounded text-[9px] font-bold cursor-pointer border transition-colors ${
+                isSelected
+                  ? 'bg-rose-700 text-white border-rose-700'
+                  : 'bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+              }`}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
