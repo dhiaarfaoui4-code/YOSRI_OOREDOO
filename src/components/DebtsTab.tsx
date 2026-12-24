@@ -446,9 +446,9 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
   const dueInfo = getGroupDueInfo(group, todayISO);
 
   const cardToneClass = dueInfo.hasOverdue
-    ? 'bg-rose-50/85 dark:bg-rose-950/35 hover:bg-rose-50 dark:hover:bg-rose-950/45 border-rose-300 dark:border-rose-700/80 ring-1 ring-rose-200/80 dark:ring-rose-800/40'
+    ? 'bg-red-100/85 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-950/60 border-red-500 dark:border-red-600 ring-1 ring-red-400/70 dark:ring-red-700/60'
     : dueInfo.hasDueToday
-    ? 'bg-amber-50/55 dark:bg-amber-950/20 hover:bg-amber-50/80 dark:hover:bg-amber-950/30 border-amber-300 dark:border-amber-700/70'
+    ? 'bg-amber-100/80 dark:bg-amber-950/45 hover:bg-amber-100 dark:hover:bg-amber-950/55 border-amber-400 dark:border-amber-600/85 ring-1 ring-amber-300/80 dark:ring-amber-700/50'
     : 'bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/60 dark:hover:bg-stone-800 border-stone-200/80 dark:border-stone-700/80';
 
   return (
@@ -461,11 +461,13 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
               <span
                 className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${
                   dueInfo.hasOverdue
-                    ? 'bg-rose-200 dark:bg-rose-900/80 text-rose-800 dark:text-rose-200'
+                    ? 'bg-red-600 text-white'
+                    : dueInfo.hasDueToday
+                    ? 'bg-amber-300 dark:bg-amber-800/80 text-amber-950 dark:text-amber-100'
                     : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
                 }`}
               >
-                {dueInfo.hasOverdue ? <AlertTriangle size={13} /> : '👤'}
+                {dueInfo.hasOverdue ? <AlertTriangle size={13} /> : dueInfo.hasDueToday ? <Calendar size={13} /> : '👤'}
               </span>
               <span>{group.canonicalName}</span>
               {currentRole === 'manager' && (
@@ -481,7 +483,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
             </div>
 
             {dueInfo.hasOverdue && (
-              <span className="inline-flex items-center gap-1 bg-rose-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums shadow-xs">
+              <span className="inline-flex items-center gap-1 bg-red-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums shadow-xs">
                 <AlertTriangle size={10} />
                 <span>
                   فات الأجل منذ {dueInfo.overdueDays} يوم
@@ -490,10 +492,17 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
               </span>
             )}
 
-            {!dueInfo.hasOverdue && dueInfo.hasDueToday && (
-              <span className="inline-flex items-center gap-1 bg-amber-500 text-white font-black px-2 py-0.5 rounded-full text-[10px]">
+            {dueInfo.hasDueToday && (
+              <span className="inline-flex items-center gap-1 bg-amber-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums shadow-xs">
                 <Calendar size={10} />
-                <span>يحل الخلاص اليوم</span>
+                <span>
+                  يحل الخلاص اليوم
+                  {dueInfo.dueTodayCount > 1
+                    ? ` (${dueInfo.dueTodayCount} ديون · ${dueInfo.dueTodayTotal.toFixed(3)} د.ت)`
+                    : group.openDebts.length > 1
+                    ? ` (${dueInfo.dueTodayTotal.toFixed(3)} د.ت)`
+                    : ''}
+                </span>
               </span>
             )}
 
@@ -544,7 +553,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                 <span
                   className={`inline-flex items-center gap-1 font-bold ${
                     dueInfo.hasOverdue
-                      ? 'text-rose-700 dark:text-rose-300'
+                      ? 'text-red-700 dark:text-red-300'
                       : dueInfo.hasDueToday
                       ? 'text-amber-700 dark:text-amber-300'
                       : 'text-stone-600 dark:text-stone-300'
@@ -578,10 +587,10 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
         {/* Right side: Amount & Settle Actions */}
         <div className="flex items-center gap-2 self-end sm:self-auto">
           <div className="text-right">
-            <div className={`text-[10px] ${dueInfo.hasOverdue ? 'text-rose-700/80 dark:text-rose-300/80 font-bold' : 'text-stone-400'}`}>
+            <div className={`text-[10px] ${dueInfo.hasOverdue ? 'text-red-800 dark:text-red-300 font-bold' : dueInfo.hasDueToday ? 'text-amber-800 dark:text-amber-300 font-bold' : 'text-stone-400'}`}>
               إجمالي المتبقي
             </div>
-            <div className={`font-mono tabular-nums text-base font-black ${dueInfo.hasOverdue ? 'text-rose-800 dark:text-rose-300' : 'text-rose-700 dark:text-rose-400'}`}>
+            <div className={`font-mono tabular-nums text-base font-black ${dueInfo.hasOverdue ? 'text-red-700 dark:text-red-300' : dueInfo.hasDueToday ? 'text-amber-900 dark:text-amber-200' : 'text-rose-700 dark:text-rose-400'}`}>
               {group.totalRemaining.toFixed(3)} د.ت
             </div>
           </div>
@@ -589,7 +598,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
       </div>
 
       {/* Customer Group Actions Bar */}
-      <div className={`flex items-center justify-between gap-2 pt-2 border-t flex-wrap ${dueInfo.hasOverdue ? 'border-rose-200/80 dark:border-rose-800/50' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
+      <div className={`flex items-center justify-between gap-2 pt-2 border-t flex-wrap ${dueInfo.hasOverdue ? 'border-red-300 dark:border-red-700/70' : dueInfo.hasDueToday ? 'border-amber-300/80 dark:border-amber-700/60' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -623,7 +632,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
 
       {/* Expanded Itemized Debt Records for this customer */}
       {isExpanded && (
-        <div className={`pt-2 border-t space-y-2 animate-fade-in ${dueInfo.hasOverdue ? 'border-rose-200/80 dark:border-rose-800/50' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
+        <div className={`pt-2 border-t space-y-2 animate-fade-in ${dueInfo.hasOverdue ? 'border-red-300 dark:border-red-700/70' : dueInfo.hasDueToday ? 'border-amber-300/80 dark:border-amber-700/60' : 'border-stone-200/60 dark:border-stone-700/60'}`}>
           <div className="text-[10px] font-bold text-stone-500 dark:text-stone-400 flex items-center justify-between">
             <span>سجل الديون الفردية الخاصة بـ "{group.canonicalName}":</span>
             {group.paidDebts.length > 0 && (
@@ -642,9 +651,9 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
               const rowToneClass = isPaid
                 ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-800/40 opacity-75'
                 : dueStatus === 'overdue'
-                ? 'bg-rose-100/75 dark:bg-rose-950/55 border-rose-300 dark:border-rose-700/80'
+                ? 'bg-red-100/95 dark:bg-red-950/65 border-red-400 dark:border-red-600'
                 : dueStatus === 'due_today'
-                ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700/70'
+                ? 'bg-amber-100/90 dark:bg-amber-950/55 border-amber-400 dark:border-amber-600/85'
                 : 'bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-700';
 
               return (
@@ -668,7 +677,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                         </span>
                       )}
                       {dueStatus === 'overdue' && (
-                        <span className="inline-flex items-center gap-0.5 text-[9px] bg-rose-600 text-white font-black px-1.5 py-0.5 rounded-full tabular-nums">
+                        <span className="inline-flex items-center gap-0.5 text-[9px] bg-red-600 text-white font-black px-1.5 py-0.5 rounded-full tabular-nums">
                           <AlertTriangle size={9} /> فات الأجل منذ {overdueDays} يوم
                         </span>
                       )}
@@ -691,7 +700,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                         <span
                           className={`inline-flex items-center gap-1 font-bold ${
                             dueStatus === 'overdue'
-                              ? 'text-rose-700 dark:text-rose-300'
+                              ? 'text-red-700 dark:text-red-300'
                               : dueStatus === 'due_today'
                               ? 'text-amber-700 dark:text-amber-300'
                               : 'text-stone-600 dark:text-stone-300'
@@ -720,7 +729,7 @@ const DebtCustomerGroupCard: React.FC<DebtCustomerGroupCardProps> = React.memo((
                   <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
                     <div className="text-right font-mono text-xs font-bold tabular-nums">
                       <span className="text-stone-400 text-[10px]">الأصل: {d.amount.toFixed(3)}</span>{' '}
-                      <span className={isPaid ? "text-emerald-700 dark:text-emerald-400" : dueStatus === 'overdue' ? "text-rose-800 dark:text-rose-300" : "text-rose-700 dark:text-rose-400"}>
+                      <span className={isPaid ? "text-emerald-700 dark:text-emerald-400" : dueStatus === 'overdue' ? "text-red-700 dark:text-red-300" : "text-rose-700 dark:text-rose-400"}>
                         المتبقي: {dRemaining.toFixed(3)} د.ت
                       </span>
                     </div>
@@ -1089,14 +1098,14 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
 
           {/* Overdue & Due-Today Alert Banner */}
           {overdueStats.overdueDebtCount > 0 && (
-            <div className="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700/80 text-rose-900 dark:text-rose-200 text-xs">
+            <div className="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-red-100/90 dark:bg-red-950/55 border border-red-400 dark:border-red-600 text-red-950 dark:text-red-100 text-xs">
               <div className="flex items-start sm:items-center gap-2">
-                <AlertTriangle size={16} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+                <AlertTriangle size={16} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5 sm:mt-0" />
                 <div>
                   <span className="font-black">
                     تنبيه: {overdueStats.overdueDebtCount} {overdueStats.overdueDebtCount === 1 ? 'دين فات أجله' : 'ديون فات أجلها'}
                   </span>
-                  <span className="text-[11px] text-rose-800/90 dark:text-rose-300/90 mr-1.5 tabular-nums">
+                  <span className="text-[11px] text-red-800 dark:text-red-300 mr-1.5 tabular-nums">
                     ({overdueStats.overdueCustomerCount} {overdueStats.overdueCustomerCount === 1 ? 'حريف' : 'حرفاء'} · المجموع {overdueStats.overdueTotalAmount.toFixed(3)} د.ت) — تظهر تلقائياً في أول القائمة
                   </span>
                 </div>
@@ -1109,10 +1118,10 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
             </div>
           )}
           {overdueStats.overdueDebtCount === 0 && overdueStats.dueTodayCount > 0 && (
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 text-xs">
-              <Calendar size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-100/80 dark:bg-amber-950/45 border border-amber-400 dark:border-amber-600/80 text-amber-950 dark:text-amber-200 text-xs">
+              <Calendar size={14} className="text-amber-700 dark:text-amber-400 shrink-0" />
               <span className="font-bold tabular-nums">
-                تذكير: يوجد {overdueStats.dueTodayCount} {overdueStats.dueTodayCount === 1 ? 'دين يحل خلاصه اليوم' : 'ديون يحل خلاصها اليوم'}.
+                تذكير: يوجد {overdueStats.dueTodayCount} {overdueStats.dueTodayCount === 1 ? 'دين يحل خلاصه اليوم' : 'ديون يحل خلاصها اليوم'} — تظهر تلقائياً في أول القائمة.
               </span>
             </div>
           )}
@@ -1190,9 +1199,9 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                     const dueStatus = getDebtDueStatus(d.dueDate, todayISO);
                     const overdueDays = dueStatus === 'overdue' ? getDaysOverdue(d.dueDate, todayISO) : 0;
                     const rowTone = dueStatus === 'overdue'
-                      ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/70 dark:hover:bg-rose-950/55 border-rose-300 dark:border-rose-700/80 ring-1 ring-rose-200/70 dark:ring-rose-800/40'
+                      ? 'bg-red-100/85 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-950/60 border-red-500 dark:border-red-600 ring-1 ring-red-400/70 dark:ring-red-700/60'
                       : dueStatus === 'due_today'
-                      ? 'bg-amber-50/70 dark:bg-amber-950/25 hover:bg-amber-50 dark:hover:bg-amber-950/35 border-amber-300 dark:border-amber-700/70'
+                      ? 'bg-amber-100/85 dark:bg-amber-950/45 hover:bg-amber-100 dark:hover:bg-amber-950/55 border-amber-400 dark:border-amber-600/85 ring-1 ring-amber-300/80 dark:ring-amber-700/50'
                       : 'bg-stone-50 dark:bg-stone-800/60 hover:bg-stone-100/50 dark:hover:bg-stone-800 border-stone-100 dark:border-stone-700/60';
                     return (
                       <div key={d.id || idx} className={`p-3 border rounded-xl transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${rowTone}`}>
@@ -1200,12 +1209,12 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-bold text-stone-900 dark:text-stone-100">{d.customerName}</span>
                             {dueStatus === 'overdue' && (
-                              <span className="inline-flex items-center gap-1 bg-rose-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums">
+                              <span className="inline-flex items-center gap-1 bg-red-600 text-white font-black px-2 py-0.5 rounded-full text-[10px] tabular-nums">
                                 <AlertTriangle size={10} /> فات الأجل منذ {overdueDays} يوم
                               </span>
                             )}
                             {dueStatus === 'due_today' && (
-                              <span className="inline-flex items-center gap-1 bg-amber-500 text-white font-black px-2 py-0.5 rounded-full text-[10px]">
+                              <span className="inline-flex items-center gap-1 bg-amber-600 text-white font-black px-2 py-0.5 rounded-full text-[10px]">
                                 <Calendar size={10} /> يحل الخلاص اليوم
                               </span>
                             )}
@@ -1224,7 +1233,7 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                               <span
                                 className={`inline-flex items-center gap-1 font-bold ${
                                   dueStatus === 'overdue'
-                                    ? 'text-rose-700 dark:text-rose-300'
+                                    ? 'text-red-700 dark:text-red-300'
                                     : dueStatus === 'due_today'
                                     ? 'text-amber-700 dark:text-amber-300'
                                     : 'text-stone-600 dark:text-stone-300'
@@ -1250,7 +1259,7 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
                         <div className="flex flex-col items-end gap-1.5 shrink-0">
                           <div className="font-bold font-mono tabular-nums">
                             <span className="text-stone-400">المجموع: {d.amount.toFixed(3)}</span>{' '}
-                            <span className={dueStatus === 'overdue' ? 'text-rose-800 dark:text-rose-300' : 'text-rose-700 dark:text-rose-400'}>
+                            <span className={dueStatus === 'overdue' ? 'text-red-700 dark:text-red-300' : dueStatus === 'due_today' ? 'text-amber-900 dark:text-amber-200' : 'text-rose-700 dark:text-rose-400'}>
                               المتبقي: {remaining.toFixed(3)} د.ت
                             </span>
                           </div>

@@ -412,6 +412,8 @@ export interface GroupDueInfo {
   overdueDays: number;
   overdueCount: number;
   overdueTotal: number;
+  dueTodayCount: number;
+  dueTodayTotal: number;
 }
 
 export function getGroupDueInfo(group: CustomerDebtGroup, todayISO?: string): GroupDueInfo {
@@ -423,6 +425,8 @@ export function getGroupDueInfo(group: CustomerDebtGroup, todayISO?: string): Gr
   let overdueDays = 0;
   let overdueCount = 0;
   let overdueTotal = 0;
+  let dueTodayCount = 0;
+  let dueTodayTotal = 0;
 
   for (let i = 0; i < group.openDebts.length; i++) {
     const d = group.openDebts[i];
@@ -444,6 +448,8 @@ export function getGroupDueInfo(group: CustomerDebtGroup, todayISO?: string): Gr
       }
     } else if (diff === 0) {
       hasDueToday = true;
+      dueTodayCount += 1;
+      dueTodayTotal += rem;
     }
   }
 
@@ -454,7 +460,9 @@ export function getGroupDueInfo(group: CustomerDebtGroup, todayISO?: string): Gr
     earliestOverdueDate,
     overdueDays,
     overdueCount,
-    overdueTotal: roundTND3(overdueTotal)
+    overdueTotal: roundTND3(overdueTotal),
+    dueTodayCount,
+    dueTodayTotal: roundTND3(dueTodayTotal)
   };
 }
 
@@ -664,13 +672,16 @@ export function groupDebtsByCustomer(debts: Debt[]): CustomerDebtGroup[] {
     paidWithTs.sort((a, b) => b.ts - a.ts);
     group.paidDebts = paidWithTs.map(x => x.debt);
 
-    // Display order in expanded customer card: overdue open debts first, then other open debts (newest first), then paid debts (newest first)
+    // Display order in expanded customer card: overdue open debts first, then due-today open debts, then other open debts (newest first), then paid debts (newest first)
     const todayStr = getTodayISO();
+    const statusPriority = (status: DebtDueStatus): number =>
+      status === 'overdue' ? 0 : status === 'due_today' ? 1 : 2;
     const openDisplaySorted = [...openWithTs].sort((a, b) => {
-      const aOver = getDebtDueStatus(a.debt.dueDate, todayStr) === 'overdue';
-      const bOver = getDebtDueStatus(b.debt.dueDate, todayStr) === 'overdue';
-      if (aOver !== bOver) return aOver ? -1 : 1;
-      if (aOver && bOver && a.debt.dueDate && b.debt.dueDate && a.debt.dueDate !== b.debt.dueDate) {
+      const aSt = getDebtDueStatus(a.debt.dueDate, todayStr);
+      const bSt = getDebtDueStatus(b.debt.dueDate, todayStr);
+      const pDiff = statusPriority(aSt) - statusPriority(bSt);
+      if (pDiff !== 0) return pDiff;
+      if (aSt === 'overdue' && bSt === 'overdue' && a.debt.dueDate && b.debt.dueDate && a.debt.dueDate !== b.debt.dueDate) {
         return a.debt.dueDate.localeCompare(b.debt.dueDate);
       }
       return b.ts - a.ts;
@@ -736,12 +747,15 @@ export function sortCustomerDebtGroups(
     const aDue = getDue(a);
     const bDue = getDue(b);
 
-    // Always place overdue customers first (most overdue at the very top)
+    // Always place overdue customers first (most overdue at the very top), then due-today customers
     if (aDue.hasOverdue !== bDue.hasOverdue) {
       return aDue.hasOverdue ? -1 : 1;
     }
     if (aDue.hasOverdue && bDue.hasOverdue && aDue.overdueDays !== bDue.overdueDays) {
       return bDue.overdueDays - aDue.overdueDays;
+    }
+    if (aDue.hasDueToday !== bDue.hasDueToday) {
+      return aDue.hasDueToday ? -1 : 1;
     }
 
     const aLatest = a.latestOpenTs ?? parseDebtTimestamp(a.latestDate);
@@ -798,15 +812,22 @@ export function sortIndividualDebts(
   copy.sort((a, b) => {
     const aRem = Math.max(0, roundTND3((a.amount || 0) - (a.paid || 0)));
     const bRem = Math.max(0, roundTND3((b.amount || 0) - (b.paid || 0)));
-    const aOver = aRem > 0.001 && getDebtDueStatus(a.dueDate, todayStr) === 'overdue';
-    const bOver = bRem > 0.001 && getDebtDueStatus(b.dueDate, todayStr) === 'overdue';
+    const aSt = aRem > 0.001 ? getDebtDueStatus(a.dueDate, todayStr) : 'none';
+    const bSt = bRem > 0.001 ? getDebtDueStatus(b.dueDate, todayStr) : 'none';
+    const aOver = aSt === 'overdue';
+    const bOver = bSt === 'overdue';
+    const aToday = aSt === 'due_today';
+    const bToday = bSt === 'due_today';
 
-    // Always place overdue open debts first (earliest due date at the very top)
+    // Always place overdue open debts first (earliest due date at the very top), then due-today debts
     if (aOver !== bOver) {
       return aOver ? -1 : 1;
     }
     if (aOver && bOver && a.dueDate && b.dueDate && a.dueDate !== b.dueDate) {
       return a.dueDate.localeCompare(b.dueDate);
+    }
+    if (aToday !== bToday) {
+      return aToday ? -1 : 1;
     }
 
     const aTs = parseDebtTimestamp(a.date);
