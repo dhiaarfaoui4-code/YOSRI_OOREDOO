@@ -1096,33 +1096,25 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
             </div>
           </div>
 
-          {/* Overdue & Due-Today Alert Banner */}
+          {/* Overdue Summary Banner */}
           {overdueStats.overdueDebtCount > 0 && (
             <div className="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-red-100/90 dark:bg-red-950/55 border border-red-400 dark:border-red-600 text-red-950 dark:text-red-100 text-xs">
               <div className="flex items-start sm:items-center gap-2">
                 <AlertTriangle size={16} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5 sm:mt-0" />
                 <div>
                   <span className="font-black">
-                    تنبيه: {overdueStats.overdueDebtCount} {overdueStats.overdueDebtCount === 1 ? 'دين فات أجله' : 'ديون فات أجلها'}
+                    {overdueStats.overdueDebtCount} {overdueStats.overdueDebtCount === 1 ? 'دين فات أجله' : 'ديون فات أجلها'}
                   </span>
                   <span className="text-[11px] text-red-800 dark:text-red-300 mr-1.5 tabular-nums">
-                    ({overdueStats.overdueCustomerCount} {overdueStats.overdueCustomerCount === 1 ? 'حريف' : 'حرفاء'} · المجموع {overdueStats.overdueTotalAmount.toFixed(3)} د.ت) — تظهر تلقائياً في أول القائمة
+                    ({overdueStats.overdueCustomerCount} {overdueStats.overdueCustomerCount === 1 ? 'حريف' : 'حرفاء'} · المجموع {overdueStats.overdueTotalAmount.toFixed(3)} د.ت)
                   </span>
                 </div>
               </div>
               {overdueStats.dueTodayCount > 0 && (
                 <span className="text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 tabular-nums">
-                  +{overdueStats.dueTodayCount} يحل اليوم
+                  +{overdueStats.dueTodayCount} اليوم
                 </span>
               )}
-            </div>
-          )}
-          {overdueStats.overdueDebtCount === 0 && overdueStats.dueTodayCount > 0 && (
-            <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-100/80 dark:bg-amber-950/45 border border-amber-400 dark:border-amber-600/80 text-amber-950 dark:text-amber-200 text-xs">
-              <Calendar size={14} className="text-amber-700 dark:text-amber-400 shrink-0" />
-              <span className="font-bold tabular-nums">
-                تذكير: يوجد {overdueStats.dueTodayCount} {overdueStats.dueTodayCount === 1 ? 'دين يحل خلاصه اليوم' : 'ديون يحل خلاصها اليوم'} — تظهر تلقائياً في أول القائمة.
-              </span>
             </div>
           )}
 
