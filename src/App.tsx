@@ -3654,28 +3654,103 @@ export default function App() {
   };
 
   // ---- Repair Tickets Actions ----
+  const roundTND = (val: number): number =>
+    Number.isFinite(val) && val > 0 ? Math.round((val + Number.EPSILON) * 1000) / 1000 : 0;
+
+  const buildRepairIncomeEntry = (
+    id: string,
+    phoneModel: string,
+    faults: string[],
+    customerName: string | undefined,
+    amount: number,
+    date: string,
+    mode: 'full' | 'prepaid' | 'remaining'
+  ): OtherIncome => {
+    const faultsList = Array.isArray(faults) ? faults.join(' · ') : '';
+    const faultLabel = faultsList ? ` (${faultsList})` : '';
+    const customerLabel = customerName ? ` - ${customerName}` : '';
+    const prefix =
+      mode === 'prepaid'
+        ? 'خدمة صيانة (دفع مسبق):'
+        : mode === 'remaining'
+          ? 'خدمة صيانة (استكمال مبلغ):'
+          : 'خدمة صيانة:';
+    return {
+      id: `rep_inc_${id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      category: 'service',
+      label: `${prefix} ${phoneModel}${faultLabel}${customerLabel}`,
+      amount,
+      commission: amount,
+      date,
+      qty: 1,
+      destination: 'drawer'
+    };
+  };
+
   const handleAddRepair = async (payload: AddRepairPayload): Promise<RepairTicket | null> => {
     const now = new Date().toISOString();
+    const ticketId = 'rep_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    const prepaidAmount = payload.paidAmount ? roundTND(payload.paidAmount) : 0;
+    const incomeEntry: OtherIncome | null =
+      prepaidAmount > 0
+        ? buildRepairIncomeEntry(
+            ticketId,
+            payload.phoneModel,
+            payload.faults,
+            payload.customerName,
+            prepaidAmount,
+            now,
+            'prepaid'
+          )
+        : null;
+
     const ticket: RepairTicket = {
-      id: 'rep_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      id: ticketId,
       phoneModel: payload.phoneModel,
       customerPhone: payload.customerPhone,
       customerName: payload.customerName,
       faults: payload.faults,
       faultNote: payload.faultNote,
       estimatedPrice: payload.estimatedPrice,
+      ...(prepaidAmount > 0 && incomeEntry
+        ? { paidAmount: prepaidAmount, paidAt: now, repairIncomeId: incomeEntry.id }
+        : {}),
       status: 'in_progress',
       createdAt: now,
       updatedAt: now
     };
 
     setRepairs(prev => [ticket, ...prev]);
-    const ok = await putWithOutbox(`/repairs/${ticket.id}.json`, ticket);
+    if (incomeEntry) {
+      setOtherIncome(prev => [incomeEntry, ...prev]);
+      const incOk = await putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, incomeEntry, incomeEntry.id);
+      if (!incOk.success) {
+        setRepairs(prev => prev.filter(r => r.id !== ticket.id));
+        setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+        triggerToast('❌ تعذر تسجيل الدفع المسبق في الكاسة والمبيعات');
+        return null;
+      }
+    }
+
+    const ok = await putWithOutbox(`/repairs/${ticket.id}.json`, ticket, undefined, incomeEntry?.id);
     if (ok.success) {
-      triggerToast(ok.pending ? '⏳ تم حفظ الهاتف محلياً وسيُرفع تلقائياً عند توفر الشبكة' : '✅ تم تسجيل الهاتف للصيانة بنجاح');
+      if (incomeEntry) {
+        triggerToast(
+          ok.pending
+            ? `⏳ تم تسجيل الهاتف والدفع المسبق (${prepaidAmount.toFixed(3)} د.ت) محلياً للمزامنة`
+            : `✅ تم تسجيل الهاتف وقبض ${prepaidAmount.toFixed(3)} د.ت مسبقاً في الكاسة`
+        );
+      } else {
+        triggerToast(ok.pending ? '⏳ تم حفظ الهاتف محلياً وسيُرفع تلقائياً عند توفر الشبكة' : '✅ تم تسجيل الهاتف للصيانة بنجاح');
+      }
       return ticket;
     }
+
     setRepairs(prev => prev.filter(r => r.id !== ticket.id));
+    if (incomeEntry) {
+      setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+      putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, null).catch(() => {});
+    }
     triggerToast('❌ تعذر تسجيل الهاتف للصيانة');
     return null;
   };
@@ -3710,74 +3785,195 @@ export default function App() {
     return handleUpdateRepair(id, { status });
   };
 
-  const handleDeliverRepair = async (id: string, price: number): Promise<boolean> => {
+  const handleRecordRepairPayment = async (id: string, amount: number): Promise<boolean> => {
+    const prevTicket = repairs.find(r => r.id === id);
+    if (!prevTicket) return false;
+
+    const rounded = roundTND(amount);
+    if (rounded <= 0) {
+      triggerToast('❌ الرجاء إدخال مبلغ صحيح أكبر من صفر');
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const prevPaid =
+      typeof prevTicket.paidAmount === 'number' && prevTicket.paidAmount > 0
+        ? prevTicket.paidAmount
+        : prevTicket.repairIncomeId && prevTicket.estimatedPrice
+          ? prevTicket.estimatedPrice
+          : 0;
+    const newPaidTotal = roundTND(prevPaid + rounded);
+
+    const incomeEntry = buildRepairIncomeEntry(
+      id,
+      prevTicket.phoneModel,
+      prevTicket.faults,
+      prevTicket.customerName,
+      rounded,
+      now,
+      prevPaid > 0 ? 'remaining' : 'prepaid'
+    );
+
+    const patch: Partial<RepairTicket> = {
+      paidAmount: newPaidTotal,
+      paidAt: now,
+      repairIncomeId: incomeEntry.id,
+      updatedAt: now
+    };
+    const nextTicket: RepairTicket = { ...prevTicket, ...patch };
+
+    setOtherIncome(prev => [incomeEntry, ...prev]);
+    setRepairs(prev => prev.map(r => (r.id === id ? nextTicket : r)));
+
+    const incOk = await putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, incomeEntry, incomeEntry.id);
+    if (!incOk.success) {
+      setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+      setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+      triggerToast('❌ تعذر تسجيل المبلغ في الكاسة والمبيعات');
+      return false;
+    }
+
+    const repOk = await patchWithOutbox(`/repairs/${id}.json`, patch, undefined, incomeEntry.id);
+    if (!repOk.success) {
+      setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+      setRepairs(prev => prev.map(r => (r.id === id ? prevTicket : r)));
+      putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, null).catch(() => {});
+      triggerToast('❌ تعذر تحديث حالة الدفع على الهاتف');
+      return false;
+    }
+
+    triggerToast(
+      incOk.pending || repOk.pending
+        ? `⏳ تم قبض ${rounded.toFixed(3)} د.ت وحفظه محلياً للمزامنة`
+        : `✅ تم قبض ${rounded.toFixed(3)} د.ت مسبقاً وتسجيله في الكاسة والمبيعات`
+    );
+    return true;
+  };
+
+  const handleDeliverRepair = async (
+    id: string,
+    price: number,
+    refundPrepaid = false
+  ): Promise<boolean> => {
     const prevTicket = repairs.find(r => r.id === id);
     if (!prevTicket) return false;
 
     const now = new Date().toISOString();
-    const roundedPrice = Number.isFinite(price) && price > 0 ? Math.round((price + Number.EPSILON) * 1000) / 1000 : 0;
-    const shouldRecordIncome = roundedPrice > 0 && !prevTicket.repairIncomeId;
+    const roundedPrice = roundTND(price);
+    const prevPaid =
+      typeof prevTicket.paidAmount === 'number' && prevTicket.paidAmount > 0
+        ? prevTicket.paidAmount
+        : prevTicket.repairIncomeId && prevTicket.estimatedPrice
+          ? prevTicket.estimatedPrice
+          : 0;
 
-    const incomeId = shouldRecordIncome
-      ? `rep_inc_${id}_${Date.now().toString(36)}`
-      : undefined;
+    // Refund case: customer paid upfront, phone returned / refunded
+    let removedIncome: OtherIncome | null = null;
+    let refundExpense: Expense | null = null;
+    let newIncome: OtherIncome | null = null;
 
-    const faultsList = Array.isArray(prevTicket.faults) ? prevTicket.faults.join(' · ') : '';
-    const faultLabel = faultsList ? ` (${faultsList})` : '';
-    const customerLabel = prevTicket.customerName ? ` - ${prevTicket.customerName}` : '';
-
-    const incomeEntry: OtherIncome | null = shouldRecordIncome && incomeId
-      ? {
-          id: incomeId,
-          category: 'service',
-          label: `خدمة صيانة: ${prevTicket.phoneModel}${faultLabel}${customerLabel}`,
-          amount: roundedPrice,
-          commission: roundedPrice,
-          date: now,
-          qty: 1,
-          destination: 'drawer'
-        }
-      : null;
+    if (refundPrepaid && prevPaid > 0) {
+      const matchingIncome = prevTicket.repairIncomeId
+        ? otherIncome.find(o => o.id === prevTicket.repairIncomeId)
+        : undefined;
+      if (matchingIncome && Math.abs(matchingIncome.amount - prevPaid) < 0.001) {
+        removedIncome = matchingIncome;
+      } else {
+        const customerLabel = prevTicket.customerName ? ` - ${prevTicket.customerName}` : '';
+        refundExpense = {
+          id: `exp_ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          desc: `إرجاع مبلغ صيانة: ${prevTicket.phoneModel}${customerLabel}`,
+          amount: prevPaid,
+          date: now
+        };
+      }
+    } else if (roundedPrice > 0) {
+      newIncome = buildRepairIncomeEntry(
+        id,
+        prevTicket.phoneModel,
+        prevTicket.faults,
+        prevTicket.customerName,
+        roundedPrice,
+        now,
+        prevPaid > 0 ? 'remaining' : 'full'
+      );
+    }
 
     // Optimistic update: remove delivered phone immediately from active list (not kept in DB)
     setRepairs(prev => prev.filter(r => r.id !== id));
-    if (incomeEntry) {
-      setOtherIncome(prev => [incomeEntry, ...prev]);
-    }
+    if (newIncome) setOtherIncome(prev => [newIncome!, ...prev]);
+    if (removedIncome) setOtherIncome(prev => prev.filter(o => o.id !== removedIncome!.id));
+    if (refundExpense) setExpenses(prev => [refundExpense!, ...prev]);
 
-    // 1. Save income entry first so cash register & sales permanently keep the payment record
-    let incomePending = false;
-    if (incomeEntry) {
-      const incOk = await putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, incomeEntry, incomeEntry.id);
+    const rollbackAll = () => {
+      setRepairs(prev => [prevTicket, ...prev]);
+      if (newIncome) setOtherIncome(prev => prev.filter(o => o.id !== newIncome!.id));
+      if (removedIncome) setOtherIncome(prev => [removedIncome!, ...prev]);
+      if (refundExpense) setExpenses(prev => prev.filter(e => e.id !== refundExpense!.id));
+    };
+
+    // 1. Persist financial adjustment first (income or refund)
+    let finPending = false;
+    let depId: string | undefined;
+    if (newIncome) {
+      const incOk = await putWithOutbox(`/otherIncome/${newIncome.id}.json`, newIncome, newIncome.id);
       if (!incOk.success) {
-        setRepairs(prev => [prevTicket, ...prev]);
-        setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
+        rollbackAll();
         triggerToast('❌ تعذر تسجيل المبلغ في الكاسة والمبيعات');
         return false;
       }
-      incomePending = incOk.pending;
+      finPending = incOk.pending;
+      depId = newIncome.id;
+    } else if (removedIncome) {
+      const remOk = await putWithOutbox(`/otherIncome/${removedIncome.id}.json`, null, removedIncome.id);
+      if (!remOk.success) {
+        rollbackAll();
+        triggerToast('❌ تعذر إلغاء الدفع المسبق من الكاسة');
+        return false;
+      }
+      finPending = remOk.pending;
+      depId = removedIncome.id;
+    } else if (refundExpense) {
+      const expOk = await putWithOutbox(`/expenses/${refundExpense.id}.json`, refundExpense, refundExpense.id);
+      if (!expOk.success) {
+        rollbackAll();
+        triggerToast('❌ تعذر تسجيل إرجاع المبلغ في مصاريف الكاسة');
+        return false;
+      }
+      finPending = expOk.pending;
+      depId = refundExpense.id;
     }
 
     // 2. Delete the repair ticket from Firebase to save free-tier database storage
-    const delOk = await putWithOutbox(`/repairs/${id}.json`, null, undefined, incomeEntry?.id);
+    const delOk = await putWithOutbox(`/repairs/${id}.json`, null, undefined, depId);
     if (!delOk.success) {
-      setRepairs(prev => [prevTicket, ...prev]);
-      if (incomeEntry) {
-        setOtherIncome(prev => prev.filter(o => o.id !== incomeEntry.id));
-        putWithOutbox(`/otherIncome/${incomeEntry.id}.json`, null).catch(() => {});
-      }
+      rollbackAll();
+      if (newIncome) putWithOutbox(`/otherIncome/${newIncome.id}.json`, null).catch(() => {});
+      if (removedIncome) putWithOutbox(`/otherIncome/${removedIncome.id}.json`, removedIncome).catch(() => {});
+      if (refundExpense) putWithOutbox(`/expenses/${refundExpense.id}.json`, null).catch(() => {});
       triggerToast('❌ تعذر إتمام التسليم وحذف السجل من قاعدة البيانات');
       return false;
     }
 
-    if (incomeEntry) {
+    const pending = finPending || delOk.pending;
+    if (refundPrepaid && prevPaid > 0) {
       triggerToast(
-        incomePending || delOk.pending
-          ? `⏳ تم التسليم، حفظ ${roundedPrice.toFixed(3)} د.ت، وحذف الهاتف محلياً للمزامنة`
-          : `✅ تم التسليم، تسجيل ${roundedPrice.toFixed(3)} د.ت في الكاسة والمبيعات، وحذف الهاتف من قاعدة البيانات`
+        pending
+          ? `⏳ تم إرجاع الهاتف وتسجيل رد ${prevPaid.toFixed(3)} د.ت محلياً للمزامنة`
+          : removedIncome
+            ? `✅ تم إرجاع الهاتف وإلغاء ${prevPaid.toFixed(3)} د.ت من الكاسة وحذف السجل`
+            : `✅ تم إرجاع الهاتف وخصم ${prevPaid.toFixed(3)} د.ت (إرجاع) من كاسة اليوم`
       );
-    } else if (roundedPrice > 0 && prevTicket.repairIncomeId) {
-      triggerToast('✅ تم تسليم الهاتف وحذفه من قاعدة البيانات (المبلغ مسجل مسبقاً)');
+    } else if (newIncome) {
+      triggerToast(
+        pending
+          ? `⏳ تم التسليم، حفظ ${roundedPrice.toFixed(3)} د.ت، وحذف الهاتف محلياً للمزامنة`
+          : prevPaid > 0
+            ? `✅ تم التسليم وتسجيل المتبقي ${roundedPrice.toFixed(3)} د.ت في الكاسة وحذف الهاتف`
+            : `✅ تم التسليم، تسجيل ${roundedPrice.toFixed(3)} د.ت في الكاسة والمبيعات، وحذف الهاتف`
+      );
+    } else if (prevPaid > 0) {
+      triggerToast('✅ تم تسليم الهاتف وحذفه من قاعدة البيانات (المبلغ مدفوع مسبقاً)');
     } else {
       triggerToast('✅ تم تسليم الهاتف وحذفه من قاعدة البيانات لتوفير المساحة');
     }
@@ -3789,10 +3985,21 @@ export default function App() {
     const target = repairs.find(r => r.id === id);
     if (!target) return;
 
+    const paidAmt =
+      typeof target.paidAmount === 'number' && target.paidAmount > 0
+        ? target.paidAmount
+        : target.repairIncomeId && target.estimatedPrice
+          ? target.estimatedPrice
+          : 0;
+    const paidWarning =
+      paidAmt > 0
+        ? `\nتنبيه: هذا الهاتف مدفوع مسبقاً بمبلغ ${paidAmt.toFixed(3)} د.ت — سيبقى المبلغ مسجلاً في الكاسة.`
+        : '';
+
     setConfirmDialog({
       isOpen: true,
       title: 'حذف هاتف من الصيانة',
-      message: `هل تريد حذف سجل الهاتف "${target.phoneModel}" (هاتف الحريف: ${target.customerPhone}) نهائياً؟`,
+      message: `هل تريد حذف سجل الهاتف "${target.phoneModel}" (هاتف الحريف: ${target.customerPhone}) نهائياً؟${paidWarning}`,
       confirmText: 'حذف السجل',
       cancelText: 'إلغاء',
       isDanger: true,
@@ -5701,6 +5908,7 @@ export default function App() {
     handleAddRepair,
     handleUpdateRepair,
     handleUpdateRepairStatus,
+    handleRecordRepairPayment,
     handleDeliverRepair,
     handleDeleteRepair
   });
@@ -5708,6 +5916,7 @@ export default function App() {
     handleAddRepair,
     handleUpdateRepair,
     handleUpdateRepairStatus,
+    handleRecordRepairPayment,
     handleDeliverRepair,
     handleDeleteRepair
   };
@@ -5723,8 +5932,13 @@ export default function App() {
     (id: string, status: RepairStatus) => repairHandlersRef.current.handleUpdateRepairStatus(id, status),
     []
   );
+  const stableOnRecordRepairPayment = useCallback(
+    (id: string, amount: number) => repairHandlersRef.current.handleRecordRepairPayment(id, amount),
+    []
+  );
   const stableOnDeliverRepair = useCallback(
-    (id: string, price: number) => repairHandlersRef.current.handleDeliverRepair(id, price),
+    (id: string, price: number, refundPrepaid?: boolean) =>
+      repairHandlersRef.current.handleDeliverRepair(id, price, refundPrepaid),
     []
   );
   const stableOnDeleteRepair = useCallback(
@@ -8341,6 +8555,7 @@ export default function App() {
                 onAddRepair={stableOnAddRepair}
                 onUpdateRepair={stableOnUpdateRepair}
                 onUpdateRepairStatus={stableOnUpdateRepairStatus}
+                onRecordRepairPayment={stableOnRecordRepairPayment}
                 onDeliverRepair={stableOnDeliverRepair}
                 onDeleteRepair={stableOnDeleteRepair}
               />

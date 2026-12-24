@@ -3,7 +3,7 @@ import {
   Wrench, Smartphone, PhoneCall, Plus, Search, Pencil, Trash2,
   Check, Copy, X, ArrowUpDown, CheckCircle2, Printer, ChevronDown,
   Monitor, PlugZap, BatteryCharging, Mic, LockOpen, Layers,
-  Power, Volume2, Camera, Shield, Cpu, Droplets
+  Power, Volume2, Camera, Shield, Cpu, Droplets, Banknote, RotateCcw
 } from 'lucide-react';
 import { RepairTicket, RepairStatus, AppRole } from '../types';
 import { RepairReceiptModal } from './RepairReceiptModal';
@@ -118,6 +118,26 @@ function formatPriceTND(price?: number): string {
   return `${price.toFixed(3)} د.ت`;
 }
 
+function getRepairPaymentInfo(ticket: RepairTicket) {
+  const hasEstimated =
+    typeof ticket.estimatedPrice === 'number' &&
+    Number.isFinite(ticket.estimatedPrice) &&
+    ticket.estimatedPrice > 0;
+  const estimated = hasEstimated ? ticket.estimatedPrice! : 0;
+  const paidAmt =
+    typeof ticket.paidAmount === 'number' && Number.isFinite(ticket.paidAmount) && ticket.paidAmount > 0
+      ? ticket.paidAmount
+      : ticket.repairIncomeId && hasEstimated
+        ? estimated
+        : 0;
+  const isFullyPaid = paidAmt > 0 && (!hasEstimated || paidAmt >= estimated - 0.0005);
+  const isPartiallyPaid = paidAmt > 0 && hasEstimated && paidAmt < estimated - 0.0005;
+  const remainingAmt = isPartiallyPaid
+    ? Math.max(0, Math.round((estimated - paidAmt + Number.EPSILON) * 1000) / 1000)
+    : 0;
+  return { hasEstimated, estimated, paidAmt, isFullyPaid, isPartiallyPaid, remainingAmt };
+}
+
 export interface AddRepairPayload {
   phoneModel: string;
   customerPhone: string;
@@ -125,6 +145,7 @@ export interface AddRepairPayload {
   faults: string[];
   faultNote?: string;
   estimatedPrice?: number;
+  paidAmount?: number;
 }
 
 const QUICK_REPAIR_PRICES: readonly number[] = [15, 20, 30, 40, 50, 60, 80, 100, 120, 150];
@@ -135,7 +156,8 @@ export interface RepairsTabProps {
   onAddRepair: (payload: AddRepairPayload) => Promise<RepairTicket | null>;
   onUpdateRepair: (id: string, updates: Partial<RepairTicket>) => Promise<boolean>;
   onUpdateRepairStatus: (id: string, status: RepairStatus) => Promise<boolean>;
-  onDeliverRepair: (id: string, price: number) => Promise<boolean>;
+  onRecordRepairPayment: (id: string, amount: number) => Promise<boolean>;
+  onDeliverRepair: (id: string, price: number, refundPrepaid?: boolean) => Promise<boolean>;
   onDeleteRepair: (id: string) => void;
 }
 
@@ -304,6 +326,8 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
   const [selectedFaults, setSelectedFaults] = useState<string[]>([]);
   const [faultNote, setFaultNote] = useState('');
   const [estimatedPrice, setEstimatedPrice] = useState('');
+  const [paymentTiming, setPaymentTiming] = useState<'on_delivery' | 'prepaid'>('on_delivery');
+  const [paidNow, setPaidNow] = useState('');
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -313,6 +337,14 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
       prev.includes(fault) ? prev.filter(f => f !== fault) : [...prev, fault]
     );
   }, []);
+
+  const handleSelectTiming = (timing: 'on_delivery' | 'prepaid') => {
+    setPaymentTiming(timing);
+    setFormError('');
+    if (timing === 'prepaid' && !paidNow.trim() && estimatedPrice.trim()) {
+      setPaidNow(estimatedPrice.trim());
+    }
+  };
 
   const submitRepair = async (printAfter: boolean) => {
     if (isSubmitting) return;
@@ -344,6 +376,21 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
       parsedPrice = Math.round(n * 1000) / 1000;
     }
 
+    let parsedPaid: number | undefined;
+    if (paymentTiming === 'prepaid') {
+      const rawPaid = paidNow.trim();
+      if (!rawPaid) {
+        setFormError('أدخل المبلغ الذي دفعه الحريف الآن');
+        return;
+      }
+      const n = parseFloat(rawPaid);
+      if (!Number.isFinite(n) || n <= 0) {
+        setFormError('المبلغ المدفوع مسبقاً يجب أن يكون أكبر من صفر');
+        return;
+      }
+      parsedPaid = Math.round((n + Number.EPSILON) * 1000) / 1000;
+    }
+
     setFormError('');
     setIsSubmitting(true);
     try {
@@ -353,7 +400,8 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
         customerName: customerName.trim() || undefined,
         faults: selectedFaults.length > 0 ? selectedFaults : [cleanNote],
         faultNote: selectedFaults.length > 0 && cleanNote ? cleanNote : undefined,
-        estimatedPrice: parsedPrice
+        estimatedPrice: parsedPrice,
+        paidAmount: parsedPaid
       });
       if (created) {
         rememberPhoneModel(cleanModel);
@@ -363,6 +411,8 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
         setSelectedFaults([]);
         setFaultNote('');
         setEstimatedPrice('');
+        setPaymentTiming('on_delivery');
+        setPaidNow('');
         if (printAfter) {
           onPrintReceipt(created);
         }
@@ -489,6 +539,84 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
           </div>
         </div>
 
+        {/* Payment timing toggle */}
+        <div className="space-y-2">
+          <label className="block text-[10px] text-stone-600 dark:text-stone-400 font-bold">
+            توقيت الدفع
+          </label>
+          <div className="grid grid-cols-2 gap-1 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
+            <button
+              type="button"
+              onClick={() => handleSelectTiming('on_delivery')}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                paymentTiming === 'on_delivery'
+                  ? 'bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs'
+                  : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+              }`}
+            >
+              بعد التصليح (عند التسليم)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTiming('prepaid')}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                paymentTiming === 'prepaid'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-stone-500 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400'
+              }`}
+            >
+              خلص مسبقاً
+            </button>
+          </div>
+
+          {paymentTiming === 'prepaid' && (
+            <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/80 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10px] text-emerald-900 dark:text-emerald-300 font-extrabold">
+                  المبلغ المقبوض الآن (د.ت) <span className="text-red-700">*</span>
+                </label>
+                {estimatedPrice.trim() && Number(estimatedPrice) > 0 && Number(paidNow) !== Number(estimatedPrice) && (
+                  <button
+                    type="button"
+                    onClick={() => setPaidNow(estimatedPrice.trim())}
+                    className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    كامل ({Number(estimatedPrice).toFixed(3)})
+                  </button>
+                )}
+              </div>
+              <input
+                type="number"
+                step="0.001"
+                min="0"
+                placeholder="0.000"
+                value={paidNow}
+                onChange={e => {
+                  setPaidNow(e.target.value);
+                  if (formError) setFormError('');
+                }}
+                className="w-full bg-white dark:bg-stone-900 border border-emerald-300 dark:border-emerald-700 px-3 py-1.5 rounded-lg text-xs text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center focus:ring-2 focus:ring-emerald-700/25 focus:border-emerald-700 focus:outline-none"
+              />
+              {(() => {
+                const est = parseFloat(estimatedPrice);
+                const pd = parseFloat(paidNow);
+                if (Number.isFinite(est) && est > 0 && Number.isFinite(pd) && pd > 0 && pd < est - 0.0005) {
+                  return (
+                    <p className="text-[10px] font-bold text-amber-700 dark:text-amber-400 text-center tabular-nums">
+                      تسبقة — المتبقي عند التسليم: {(est - pd).toFixed(3)} د.ت
+                    </p>
+                  );
+                }
+                return (
+                  <p className="text-[10px] text-emerald-800/80 dark:text-emerald-400/90 text-center">
+                    يُسجَّل المبلغ فوراً في الكاسة والمبيعات
+                  </p>
+                );
+              })()}
+            </div>
+          )}
+        </div>
+
         <div className="space-y-2">
           <button
             type="submit"
@@ -519,6 +647,7 @@ interface RepairCardProps {
   isCopied: boolean;
   onCopyPhone: (id: string, phone: string) => void;
   onStatusChange: (id: string, status: RepairStatus) => void;
+  onPayClick: (ticket: RepairTicket) => void;
   onDeliverClick: (ticket: RepairTicket) => void;
   onPrint: (ticket: RepairTicket) => void;
   onEdit: (ticket: RepairTicket) => void;
@@ -531,6 +660,7 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
   isCopied,
   onCopyPhone,
   onStatusChange,
+  onPayClick,
   onDeliverClick,
   onPrint,
   onEdit,
@@ -540,6 +670,7 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
   const statusInfo = STATUS_META[normalizedStatus];
   const days = getDaysElapsed(ticket.createdAt);
   const priceText = formatPriceTND(ticket.estimatedPrice);
+  const payment = getRepairPaymentInfo(ticket);
   const safeFaults = Array.isArray(ticket.faults) ? ticket.faults : [];
   const faultsText = safeFaults.join(' · ');
   const dialPhone = (ticket.customerPhone || '').replace(/[^\d+]/g, '');
@@ -556,11 +687,19 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
               <Smartphone size={15} className="text-red-700 dark:text-red-400 shrink-0" />
               <span dir="ltr" className="inline-block">{ticket.phoneModel}</span>
             </h4>
-            {priceText && (
+            {payment.isFullyPaid ? (
+              <span className="font-mono tabular-nums text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-lg">
+                خالص مسبقاً · {payment.paidAmt.toFixed(3)} د.ت
+              </span>
+            ) : payment.isPartiallyPaid ? (
+              <span className="font-mono tabular-nums text-[11px] font-extrabold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-lg">
+                مدفوع {payment.paidAmt.toFixed(3)} · باقي {payment.remainingAmt.toFixed(3)} د.ت
+              </span>
+            ) : priceText ? (
               <span className="font-mono tabular-nums text-xs font-black text-stone-800 dark:text-stone-200">
                 · {priceText}
               </span>
-            )}
+            ) : null}
           </div>
 
           {/* Faults description (clean unboxed text) */}
@@ -636,8 +775,26 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
             }`}
           >
             <CheckCircle2 size={12} />
-            <span>{normalizedStatus === 'unrepairable' ? 'تسليم / إرجاع' : 'تسليم'}</span>
+            <span>
+              {normalizedStatus === 'unrepairable'
+                ? payment.paidAmt > 0 ? 'إرجاع / تسوية' : 'تسليم / إرجاع'
+                : payment.isFullyPaid
+                  ? 'تسليم (خالص)'
+                  : 'تسليم'}
+            </span>
           </button>
+
+          {!payment.isFullyPaid && normalizedStatus !== 'unrepairable' && (
+            <button
+              type="button"
+              onClick={() => onPayClick(ticket)}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 dark:text-sky-300 dark:border-sky-800 cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1"
+              title="قبض المبلغ قبل التسليم"
+            >
+              <Banknote size={12} />
+              <span>{payment.isPartiallyPaid ? 'دفع باقي' : 'قبض مسبق'}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1">
@@ -680,6 +837,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   onAddRepair,
   onUpdateRepair,
   onUpdateRepairStatus,
+  onRecordRepairPayment,
   onDeliverRepair,
   onDeleteRepair
 }) => {
@@ -690,34 +848,99 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [receiptTicket, setReceiptTicket] = useState<RepairTicket | null>(null);
 
+  // Prepay modal state (pay before repair is finished / delivered)
+  const [payTicket, setPayTicket] = useState<RepairTicket | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payError, setPayError] = useState('');
+  const [isRecordingPay, setIsRecordingPay] = useState(false);
+
+  const openPayModal = useCallback((ticket: RepairTicket) => {
+    const info = getRepairPaymentInfo(ticket);
+    setPayTicket(ticket);
+    if (info.isPartiallyPaid && info.remainingAmt > 0) {
+      setPayAmount(String(info.remainingAmt));
+    } else if (info.hasEstimated) {
+      setPayAmount(String(info.estimated));
+    } else {
+      setPayAmount('');
+    }
+    setPayError('');
+  }, []);
+
+  const closePayModal = useCallback(() => {
+    if (isRecordingPay) return;
+    setPayTicket(null);
+    setPayError('');
+  }, [isRecordingPay]);
+
+  const handleConfirmPrepay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payTicket || isRecordingPay) return;
+
+    const trimmed = payAmount.trim();
+    if (!trimmed) {
+      setPayError('أدخل المبلغ المستلم من الحريف');
+      return;
+    }
+    const parsed = parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setPayError('الرجاء إدخال مبلغ صحيح أكبر من صفر');
+      return;
+    }
+
+    setPayError('');
+    setIsRecordingPay(true);
+    try {
+      const ok = await onRecordRepairPayment(payTicket.id, parsed);
+      if (ok) {
+        setPayTicket(null);
+        setPayAmount('');
+      }
+    } finally {
+      setIsRecordingPay(false);
+    }
+  };
+
   // Deliver modal state (price prompt -> records directly into cash register & sales)
   const [deliverTicket, setDeliverTicket] = useState<RepairTicket | null>(null);
   const [deliverPrice, setDeliverPrice] = useState('');
+  const [showExtraCharge, setShowExtraCharge] = useState(false);
   const [deliverError, setDeliverError] = useState('');
   const [isDelivering, setIsDelivering] = useState(false);
 
   const openDeliverModal = useCallback((ticket: RepairTicket) => {
+    const info = getRepairPaymentInfo(ticket);
     setDeliverTicket(ticket);
-    setDeliverPrice(
-      typeof ticket.estimatedPrice === 'number' && ticket.estimatedPrice > 0
-        ? String(ticket.estimatedPrice)
-        : ''
-    );
+    setShowExtraCharge(false);
+    if (info.isFullyPaid) {
+      setDeliverPrice('');
+    } else if (info.isPartiallyPaid && info.remainingAmt > 0) {
+      setDeliverPrice(String(info.remainingAmt));
+    } else if (info.hasEstimated) {
+      setDeliverPrice(String(info.estimated));
+    } else {
+      setDeliverPrice('');
+    }
     setDeliverError('');
   }, []);
 
   const closeDeliverModal = useCallback(() => {
     if (isDelivering) return;
     setDeliverTicket(null);
+    setShowExtraCharge(false);
     setDeliverError('');
   }, [isDelivering]);
 
-  const handleConfirmDeliver = async (e: React.FormEvent, allowZero = false) => {
+  const handleConfirmDeliver = async (
+    e: React.FormEvent,
+    allowZero = false,
+    refundPrepaid = false
+  ) => {
     e.preventDefault();
     if (!deliverTicket || isDelivering) return;
 
     let amount = 0;
-    if (!allowZero) {
+    if (!allowZero && !refundPrepaid) {
       const trimmed = deliverPrice.trim();
       if (!trimmed) {
         setDeliverError('أدخل السعر المستلم من الحريف أو اختر التسليم بدون مبلغ');
@@ -734,10 +957,11 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
     setDeliverError('');
     setIsDelivering(true);
     try {
-      const ok = await onDeliverRepair(deliverTicket.id, amount);
+      const ok = await onDeliverRepair(deliverTicket.id, amount, refundPrepaid);
       if (ok) {
         setDeliverTicket(null);
         setDeliverPrice('');
+        setShowExtraCharge(false);
       }
     } finally {
       setIsDelivering(false);
@@ -834,10 +1058,13 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   }, []);
 
   const counts = useMemo(() => {
-    const c = { all: repairs.length, in_progress: 0, waiting_parts: 0, ready: 0, unrepairable: 0 };
+    const c = { all: repairs.length, in_progress: 0, waiting_parts: 0, ready: 0, unrepairable: 0, prepaid: 0 };
     for (const r of repairs) {
       const st = normalizeRepairStatus(r.status);
       c[st] += 1;
+      if (getRepairPaymentInfo(r).paidAmt > 0) {
+        c.prepaid += 1;
+      }
     }
     return c;
   }, [repairs]);
@@ -907,6 +1134,11 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
               </h3>
               <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 tabular-nums">
                 {counts.all} بالمحل · {counts.ready} جاهز للتسليم · {counts.waiting_parts} ينتظر قطعة · {counts.unrepairable} غير قابل للتصليح
+                {counts.prepaid > 0 && (
+                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                    {' '}· {counts.prepaid} خالص/مسبق
+                  </span>
+                )}
               </p>
             </div>
 
@@ -980,6 +1212,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                   isCopied={copiedId === ticket.id}
                   onCopyPhone={handleCopyPhone}
                   onStatusChange={onUpdateRepairStatus}
+                  onPayClick={openPayModal}
                   onDeliverClick={openDeliverModal}
                   onPrint={openReceiptModal}
                   onEdit={openEditModal}
@@ -1096,6 +1329,17 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                 </div>
               </div>
 
+              {(() => {
+                const editPay = getRepairPaymentInfo(editingTicket);
+                if (editPay.paidAmt <= 0) return null;
+                return (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold tabular-nums">
+                    مدفوع مسبقاً في الكاسة: {editPay.paidAmt.toFixed(3)} د.ت
+                    {editingTicket.paidAt ? ` (${formatDateTimeTN(editingTicket.paidAt)})` : ''}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-2 gap-2 pt-2">
                 <button
                   type="submit"
@@ -1117,175 +1361,422 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
         </div>
       )}
 
-      {/* Deliver & Record Price Modal */}
-      {deliverTicket && (
-        <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in font-sans"
-          dir="rtl"
-          onClick={closeDeliverModal}
-          onKeyDown={e => {
-            if (e.key === 'Escape') closeDeliverModal();
-          }}
-        >
+      {/* Prepayment Modal (pay before repair is finished / delivered) */}
+      {payTicket && (() => {
+        const payInfo = getRepairPaymentInfo(payTicket);
+        return (
           <div
-            className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up space-y-3.5"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in font-sans"
+            dir="rtl"
+            onClick={closePayModal}
+            onKeyDown={e => {
+              if (e.key === 'Escape') closePayModal();
+            }}
           >
-            <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
-              <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
-                <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400" />
-                <span>تسليم الهاتف وتسجيل السعر بالكاسة</span>
-              </h3>
-              <button
-                type="button"
-                onClick={closeDeliverModal}
-                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
-                aria-label="إغلاق"
-              >
-                <X size={16} />
-              </button>
-            </div>
+            <div
+              className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up space-y-3.5"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+                <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+                  <Banknote size={16} className="text-sky-700 dark:text-sky-400" />
+                  <span>{payInfo.isPartiallyPaid ? 'استكمال مبلغ الصيانة مسبقاً' : 'قبض مبلغ الصيانة قبل التسليم'}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={closePayModal}
+                  className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X size={16} />
+                </button>
+              </div>
 
-            <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-800/70 border border-stone-200/80 dark:border-stone-700/80 space-y-1 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-extrabold text-stone-900 dark:text-stone-100">
-                  <span dir="ltr" className="inline-block">{deliverTicket.phoneModel}</span>
-                </span>
-                <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
-                  {deliverTicket.customerPhone}
-                </span>
+              <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-800/70 border border-stone-200/80 dark:border-stone-700/80 space-y-1 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-stone-900 dark:text-stone-100">
+                    <span dir="ltr" className="inline-block">{payTicket.phoneModel}</span>
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
+                    {payTicket.customerPhone}
+                  </span>
+                </div>
+                {payInfo.hasEstimated && (
+                  <div className="text-[11px] text-stone-600 dark:text-stone-300 tabular-nums flex items-center gap-2 flex-wrap">
+                    <span>السعر المتفق: <strong className="font-mono">{payInfo.estimated.toFixed(3)} د.ت</strong></span>
+                    {payInfo.paidAmt > 0 && (
+                      <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                        · مدفوع: <span className="font-mono">{payInfo.paidAmt.toFixed(3)}</span>
+                      </span>
+                    )}
+                    {payInfo.remainingAmt > 0 && (
+                      <span className="text-amber-700 dark:text-amber-400 font-bold">
+                        · متبقي: <span className="font-mono">{payInfo.remainingAmt.toFixed(3)}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="text-[11px] text-red-800 dark:text-red-300 font-bold">
-                {(Array.isArray(deliverTicket.faults) ? deliverTicket.faults : []).join(' · ') || 'غير محدد'}
-                {deliverTicket.faultNote ? ` — ${deliverTicket.faultNote}` : ''}
-              </div>
-              {deliverTicket.repairIncomeId && (
-                <p className="text-[10px] font-bold text-amber-700 dark:text-amber-400 pt-1">
-                  ملاحظة: مبلغ هذا الهاتف مسجل مسبقاً في الكاسة والمبيعات.
-                </p>
+
+              {payError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
+                  {payError}
+                </div>
               )}
+
+              <form onSubmit={handleConfirmPrepay} className="space-y-3">
+                <div>
+                  <label className="block text-[11px] text-stone-700 dark:text-stone-300 mb-1.5 font-extrabold">
+                    المبلغ المستلم الآن (د.ت)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    autoFocus
+                    placeholder="مثال: 40.000"
+                    value={payAmount}
+                    onChange={e => {
+                      setPayAmount(e.target.value);
+                      if (payError) setPayError('');
+                    }}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-sky-700/30 focus:border-sky-700 focus:outline-none"
+                  />
+                  <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
+                    سيُسجَّل المبلغ فوراً في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة والمبيعات</span> ويبقى الهاتف في قائمة الصيانة حتى يُسلَّم للحريف.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-bold">اقتراحات سريعة:</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_REPAIR_PRICES.map(val => {
+                      const active = Number(payAmount) === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => {
+                            setPayAmount(String(val));
+                            if (payError) setPayError('');
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer tabular-nums ${
+                            active
+                              ? 'bg-sky-700 text-white border-sky-700'
+                              : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
+                          }`}
+                        >
+                          {val} د.ت
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={isRecordingPay}
+                    className="bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <Banknote size={14} />
+                    <span>{isRecordingPay ? 'جاري التسجيل...' : 'تأكيد القبض في الكاسة'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRecordingPay}
+                    onClick={closePayModal}
+                    className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
             </div>
+          </div>
+        );
+      })()}
 
-            {deliverError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
-                {deliverError}
+      {/* Deliver & Record Price Modal */}
+      {deliverTicket && (() => {
+        const payInfo = getRepairPaymentInfo(deliverTicket);
+        const isUnrepairable = normalizeRepairStatus(deliverTicket.status) === 'unrepairable';
+        const showPriceInput = !payInfo.isFullyPaid || showExtraCharge;
+        return (
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in font-sans"
+            dir="rtl"
+            onClick={closeDeliverModal}
+            onKeyDown={e => {
+              if (e.key === 'Escape') closeDeliverModal();
+            }}
+          >
+            <div
+              className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up space-y-3.5"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
+                <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
+                  <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400" />
+                  <span>
+                    {payInfo.isFullyPaid
+                      ? 'تسليم الهاتف (خالص مسبقاً)'
+                      : payInfo.isPartiallyPaid
+                        ? 'تسليم الهاتف واستكمال المبلغ'
+                        : 'تسليم الهاتف وتسجيل السعر بالكاسة'}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={closeDeliverModal}
+                  className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X size={16} />
+                </button>
               </div>
-            )}
 
-            <form onSubmit={e => handleConfirmDeliver(e, false)} className="space-y-3">
-              <div>
-                <label className="block text-[11px] text-stone-700 dark:text-stone-300 mb-1.5 font-extrabold">
-                  المبلغ المستلم من الحريف (د.ت)
-                </label>
-                <input
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  autoFocus
-                  placeholder="مثال: 45.000"
-                  value={deliverPrice}
-                  onChange={e => {
-                    setDeliverPrice(e.target.value);
-                    if (deliverError) setDeliverError('');
-                  }}
-                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 focus:outline-none"
-                />
-                <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
-                  سيُسجَّل المبلغ في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> ويُحذف الهاتف تلقائياً من قاعدة البيانات لتوفير المساحة.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-bold">اقتراحات سريعة للسعر:</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_REPAIR_PRICES.map(val => {
-                    const active = Number(deliverPrice) === val;
-                    return (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => {
-                          setDeliverPrice(String(val));
-                          if (deliverError) setDeliverError('');
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer tabular-nums ${
-                          active
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
-                        }`}
-                      >
-                        {val} د.ت
-                      </button>
-                    );
-                  })}
+              <div className="p-3 rounded-xl bg-stone-50 dark:bg-stone-800/70 border border-stone-200/80 dark:border-stone-700/80 space-y-1 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-stone-900 dark:text-stone-100">
+                    <span dir="ltr" className="inline-block">{deliverTicket.phoneModel}</span>
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
+                    {deliverTicket.customerPhone}
+                  </span>
+                </div>
+                <div className="text-[11px] text-red-800 dark:text-red-300 font-bold">
+                  {(Array.isArray(deliverTicket.faults) ? deliverTicket.faults : []).join(' · ') || 'غير محدد'}
+                  {deliverTicket.faultNote ? ` — ${deliverTicket.faultNote}` : ''}
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1">
-                {normalizeRepairStatus(deliverTicket.status) === 'unrepairable' ? (
+              {payInfo.isFullyPaid && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-xs space-y-0.5 tabular-nums">
+                  <div className="font-extrabold">
+                    تم الدفع مسبقاً: <span className="font-mono">{payInfo.paidAmt.toFixed(3)} د.ت</span>
+                  </div>
+                  <p className="text-[10.5px] text-emerald-800/85 dark:text-emerald-300/90">
+                    لا يوجد مبلغ متبقي — لن يُسجَّل أي مبلغ مكرر في الكاسة عند التسليم.
+                    {deliverTicket.paidAt ? ` (بتاريخ ${formatDateTimeTN(deliverTicket.paidAt)})` : ''}
+                  </p>
+                </div>
+              )}
+
+              {payInfo.isPartiallyPaid && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] flex items-center justify-between gap-2 flex-wrap tabular-nums font-bold">
+                  <span>السعر: <span className="font-mono">{payInfo.estimated.toFixed(3)}</span></span>
+                  <span className="text-emerald-700 dark:text-emerald-400">مدفوع: <span className="font-mono">{payInfo.paidAmt.toFixed(3)}</span></span>
+                  <span className="text-red-700 dark:text-red-400">المتبقي: <span className="font-mono">{payInfo.remainingAmt.toFixed(3)} د.ت</span></span>
+                </div>
+              )}
+
+              {deliverError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-[11px] font-bold">
+                  {deliverError}
+                </div>
+              )}
+
+              <form onSubmit={e => handleConfirmDeliver(e, false, false)} className="space-y-3">
+                {showPriceInput ? (
                   <>
-                    <button
-                      type="button"
-                      disabled={isDelivering}
-                      onClick={e => handleConfirmDeliver(e, true)}
-                      className="w-full bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-                    >
-                      <CheckCircle2 size={15} />
-                      <span>{isDelivering ? 'جاري التسليم والحذف...' : 'إرجاع بدون مبلغ وحذف من قاعدة البيانات'}</span>
-                    </button>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="submit"
-                        disabled={isDelivering}
-                        className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                      >
-                        تسليم بمبلغ
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isDelivering}
-                        onClick={closeDeliverModal}
-                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                      >
-                        إلغاء
-                      </button>
+                    <div>
+                      <label className="block text-[11px] text-stone-700 dark:text-stone-300 mb-1.5 font-extrabold">
+                        {payInfo.paidAmt > 0 ? 'المبلغ الإضافي المستلم الآن (د.ت)' : 'المبلغ المستلم من الحريف (د.ت)'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        autoFocus
+                        placeholder="مثال: 45.000"
+                        value={deliverPrice}
+                        onChange={e => {
+                          setDeliverPrice(e.target.value);
+                          if (deliverError) setDeliverError('');
+                        }}
+                        className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 focus:outline-none"
+                      />
+                      <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
+                        سيُسجَّل {payInfo.paidAmt > 0 ? 'المبلغ الإضافي فقط' : 'المبلغ'} في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> ويُحذف الهاتف تلقائياً من قاعدة البيانات لتوفير المساحة.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-bold">اقتراحات سريعة للسعر:</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_REPAIR_PRICES.map(val => {
+                          const active = Number(deliverPrice) === val;
+                          return (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => {
+                                setDeliverPrice(String(val));
+                                if (deliverError) setDeliverError('');
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer tabular-nums ${
+                                active
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
+                              }`}
+                            >
+                              {val} د.ت
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 ) : (
-                  <>
+                  <div className="text-center">
                     <button
-                      type="submit"
-                      disabled={isDelivering}
-                      className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      type="button"
+                      onClick={() => setShowExtraCharge(true)}
+                      className="text-[11px] font-bold text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 underline cursor-pointer"
                     >
-                      <CheckCircle2 size={15} />
-                      <span>{isDelivering ? 'جاري التسليم والتسجيل...' : 'تأكيد التسليم والتسجيل في الكاسة'}</span>
+                      هل هناك مبلغ إضافي عند التسليم؟
                     </button>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={isDelivering}
-                        onClick={e => handleConfirmDeliver(e, true)}
-                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                      >
-                        تسليم بدون مبلغ (إرجاع)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isDelivering}
-                        onClick={closeDeliverModal}
-                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
-                      >
-                        إلغاء
-                      </button>
-                    </div>
-                  </>
+                  </div>
                 )}
-              </div>
-            </form>
+
+                <div className="space-y-2 pt-1">
+                  {payInfo.paidAmt > 0 && isUnrepairable ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={e => handleConfirmDeliver(e, true, true)}
+                        className="w-full bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <RotateCcw size={14} />
+                        <span>
+                          {isDelivering
+                            ? 'جاري الإرجاع...'
+                            : `إرجاع المبلغ للحريف (${payInfo.paidAmt.toFixed(3)} د.ت) وحذف السجل`}
+                        </span>
+                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={e => handleConfirmDeliver(e, true, false)}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          إرجاع الهاتف بدون رد المبلغ
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={closeDeliverModal}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </>
+                  ) : payInfo.isFullyPaid && !showExtraCharge ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={e => handleConfirmDeliver(e, true, false)}
+                        className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>{isDelivering ? 'جاري التسليم...' : 'تأكيد التسليم وحذف السجل'}</span>
+                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={e => handleConfirmDeliver(e, true, true)}
+                          className="bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors flex items-center justify-center gap-1"
+                        >
+                          <RotateCcw size={12} />
+                          <span>رد {payInfo.paidAmt.toFixed(3)} د.ت</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={closeDeliverModal}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </>
+                  ) : isUnrepairable ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={e => handleConfirmDeliver(e, true, false)}
+                        className="w-full bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>{isDelivering ? 'جاري التسليم والحذف...' : 'إرجاع بدون مبلغ وحذف من قاعدة البيانات'}</span>
+                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="submit"
+                          disabled={isDelivering}
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          تسليم بمبلغ
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={closeDeliverModal}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="submit"
+                        disabled={isDelivering}
+                        className="w-full bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>
+                          {isDelivering
+                            ? 'جاري التسليم والتسجيل...'
+                            : payInfo.paidAmt > 0
+                              ? 'تأكيد التسليم وتسجيل المبلغ الإضافي'
+                              : 'تأكيد التسليم والتسجيل في الكاسة'}
+                        </span>
+                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={e => handleConfirmDeliver(e, true, false)}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          {payInfo.paidAmt > 0 ? 'تسليم بدون مبلغ إضافي' : 'تسليم بدون مبلغ (إرجاع)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDelivering}
+                          onClick={closeDeliverModal}
+                          className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2 rounded-xl text-[11px] cursor-pointer transition-colors"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Printable Repair Receipt Modal */}
       <RepairReceiptModal ticket={receiptTicket} onClose={closeReceiptModal} />

@@ -137,9 +137,11 @@ export interface RepairTicket {
   faultNote?: string;          // تفاصيل إضافية للعطل
   status: RepairStatus;        // حالة الصيانة
   estimatedPrice?: number;     // السعر التقديري أو المتفق عليه
+  paidAmount?: number;         // المبلغ المدفوع مسبقاً قبل التسليم (إن وُجد)
+  paidAt?: string;             // تاريخ الدفع المسبق
   createdAt: string;           // تاريخ الاستلام
   updatedAt: string;           // تاريخ آخر تحديث
-  repairIncomeId?: string;     // معرّف عملية التسجيل في الكاسة والمبيعات عند التسليم
+  repairIncomeId?: string;     // معرّف عملية التسجيل في الكاسة والمبيعات عند الدفع المسبق أو التسليم
 }
 
 export type AppTab = 'dashboard' | 'stock' | 'income' | 'debts' | 'repairs' | 'history' | 'settings';

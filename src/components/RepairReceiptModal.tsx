@@ -49,6 +49,18 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
   const statusLabel = getSafeStatusLabel(ticket.status);
   const shortCode = ticket.id ? ticket.id.slice(-8).toUpperCase() : '—';
   const hasPrice = typeof ticket.estimatedPrice === 'number' && Number.isFinite(ticket.estimatedPrice) && ticket.estimatedPrice > 0;
+  const paidAmt = typeof ticket.paidAmount === 'number' && Number.isFinite(ticket.paidAmount) && ticket.paidAmount > 0
+    ? ticket.paidAmount
+    : (ticket.repairIncomeId && hasPrice ? ticket.estimatedPrice! : 0);
+  const isFullyPaid = paidAmt > 0 && (!hasPrice || paidAmt >= ticket.estimatedPrice! - 0.0005);
+  const remainingAmt = hasPrice && paidAmt > 0 && paidAmt < ticket.estimatedPrice! - 0.0005
+    ? Math.max(0, Math.round((ticket.estimatedPrice! - paidAmt + Number.EPSILON) * 1000) / 1000)
+    : 0;
+  const paymentQrText = isFullyPaid
+    ? `الدفع: خالص مسبقاً (${paidAmt.toFixed(3)} د.ت)`
+    : paidAmt > 0
+      ? `الدفع: مدفوع ${paidAmt.toFixed(3)} د.ت / متبقي ${remainingAmt.toFixed(3)} د.ت`
+      : 'الدفع: عند التسليم';
 
   const qrText = [
     'Yosri GSM - صيانة',
@@ -60,6 +72,7 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
     `العطل: ${faultsText}`,
     ticket.faultNote ? `ملاحظة: ${ticket.faultNote}` : null,
     hasPrice ? `السعر المتفق: ${ticket.estimatedPrice!.toFixed(3)} د.ت` : null,
+    paymentQrText,
     `الحالة: ${statusLabel}`
   ].filter(Boolean).join('\n');
 
@@ -176,14 +189,31 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
                   <span className="text-[10px] text-stone-600 dark:text-stone-400 font-semibold">
                     الحالة: <span className="font-extrabold text-stone-900 dark:text-stone-100">{statusLabel}</span>
                   </span>
-                  <span className="text-[11px] font-bold text-stone-700 dark:text-stone-300 tabular-nums">
-                    السعر:{' '}
-                    {hasPrice ? (
-                      <span className="font-extrabold text-red-700 dark:text-red-400">
-                        <span dir="ltr" className="inline-block font-mono">{ticket.estimatedPrice!.toFixed(3)}</span> د.ت
+                  <span className="text-[11px] font-bold text-stone-700 dark:text-stone-300 tabular-nums text-left">
+                    {isFullyPaid ? (
+                      <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700 dark:text-emerald-400">
+                        <span>خالص مسبقاً:</span>
+                        <span dir="ltr" className="inline-block font-mono">{paidAmt.toFixed(3)}</span>
+                        <span>د.ت</span>
+                      </span>
+                    ) : paidAmt > 0 ? (
+                      <span className="inline-flex items-center gap-1 font-extrabold text-amber-700 dark:text-amber-400">
+                        <span>مدفوع:</span>
+                        <span dir="ltr" className="inline-block font-mono">{paidAmt.toFixed(3)}</span>
+                        <span>· باقي:</span>
+                        <span dir="ltr" className="inline-block font-mono">{remainingAmt.toFixed(3)}</span>
+                        <span>د.ت</span>
+                      </span>
+                    ) : hasPrice ? (
+                      <span>
+                        السعر:{' '}
+                        <span className="font-extrabold text-red-700 dark:text-red-400">
+                          <span dir="ltr" className="inline-block font-mono">{ticket.estimatedPrice!.toFixed(3)}</span> د.ت
+                        </span>{' '}
+                        <span className="text-[9.5px] font-semibold text-stone-500 dark:text-stone-400">(عند التسليم)</span>
                       </span>
                     ) : (
-                      <span className="font-bold text-stone-500 dark:text-stone-400">يُحدّد عند الفحص</span>
+                      <span className="font-bold text-stone-500 dark:text-stone-400">يُحدّد عند التسليم</span>
                     )}
                   </span>
                 </div>
