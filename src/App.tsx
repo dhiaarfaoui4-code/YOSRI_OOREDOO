@@ -3999,7 +3999,7 @@ export default function App() {
     setConfirmDialog({
       isOpen: true,
       title: 'حذف هاتف من الصيانة',
-      message: `هل تريد حذف سجل الهاتف "${target.phoneModel}" (هاتف الحريف: ${target.customerPhone}) نهائياً؟${paidWarning}`,
+      message: `هل تريد حذف سجل الهاتف "${target.phoneModel}"${target.customerPhone ? ` (هاتف الحريف: ${target.customerPhone})` : ''} نهائياً؟${paidWarning}`,
       confirmText: 'حذف السجل',
       cancelText: 'إلغاء',
       isDanger: true,

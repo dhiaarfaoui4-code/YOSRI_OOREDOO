@@ -67,7 +67,7 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
     `الوصل: ${shortCode}`,
     `التاريخ: ${dateStr}`,
     `الهاتف: ${ticket.phoneModel}`,
-    `رقم الحريف: ${ticket.customerPhone}`,
+    ticket.customerPhone ? `رقم الحريف: ${ticket.customerPhone}` : null,
     ticket.customerName ? `الحريف: ${ticket.customerName}` : null,
     `العطل: ${faultsText}`,
     ticket.faultNote ? `ملاحظة: ${ticket.faultNote}` : null,
@@ -165,17 +165,25 @@ export const RepairReceiptModal: React.FC<RepairReceiptModalProps> = ({ ticket, 
                   </span>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-2 border-b border-stone-100 dark:border-stone-800 pb-0.5">
-                  <span className="text-stone-500 dark:text-stone-400 font-semibold shrink-0">رقم الحريف:</span>
-                  <span className="font-bold text-stone-900 dark:text-stone-100 text-left tabular-nums">
-                    <span dir="ltr" className="inline-block font-mono font-extrabold text-xs">
-                      {ticket.customerPhone}
+                {(ticket.customerPhone || ticket.customerName) && (
+                  <div className="flex items-baseline justify-between gap-2 border-b border-stone-100 dark:border-stone-800 pb-0.5">
+                    <span className="text-stone-500 dark:text-stone-400 font-semibold shrink-0">
+                      {ticket.customerPhone ? 'رقم الحريف:' : 'الحريف:'}
                     </span>
-                    {ticket.customerName && (
-                      <span className="text-stone-600 dark:text-stone-400 font-semibold"> — {ticket.customerName}</span>
-                    )}
-                  </span>
-                </div>
+                    <span className="font-bold text-stone-900 dark:text-stone-100 text-left tabular-nums">
+                      {ticket.customerPhone && (
+                        <span dir="ltr" className="inline-block font-mono font-extrabold text-xs">
+                          {ticket.customerPhone}
+                        </span>
+                      )}
+                      {ticket.customerName && (
+                        <span className={ticket.customerPhone ? 'text-stone-600 dark:text-stone-400 font-semibold' : ''}>
+                          {ticket.customerPhone ? ` — ${ticket.customerName}` : ticket.customerName}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex items-baseline justify-between gap-2 border-b border-stone-100 dark:border-stone-800 pb-0.5">
                   <span className="text-stone-500 dark:text-stone-400 font-semibold shrink-0">نوع العطل:</span>

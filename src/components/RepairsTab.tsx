@@ -357,10 +357,6 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
       setFormError('الرجاء إدخال نوع الهاتف');
       return;
     }
-    if (!cleanPhone) {
-      setFormError('الرجاء إدخال رقم هاتف الحريف');
-      return;
-    }
     if (selectedFaults.length === 0 && !cleanNote) {
       setFormError('اختر نوع العطل من الاقتراحات أو اكتب وصف العطل');
       return;
@@ -460,8 +456,8 @@ const RepairForm: React.FC<RepairFormProps> = React.memo(({ onAddRepair, onPrint
         </div>
 
         <div>
-          <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">
-            رقم هاتف الحريف <span className="text-red-700">*</span>
+          <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-medium">
+            رقم هاتف الحريف (اختياري)
           </label>
           <input
             type="tel"
@@ -712,30 +708,34 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
 
           {/* Unboxed metadata row */}
           <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
-            <a
-              href={`tel:${dialPhone || ticket.customerPhone}`}
-              className="inline-flex items-center gap-1 font-mono font-bold text-stone-700 dark:text-stone-200 hover:text-red-700 dark:hover:text-red-400 transition-colors"
-              title="اتصال بالحريف"
-            >
-              <PhoneCall size={11} />
-              <span dir="ltr">{ticket.customerPhone}</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => onCopyPhone(ticket.id, ticket.customerPhone)}
-              className="inline-flex items-center gap-0.5 text-[10px] text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer transition-colors"
-              title="نسخ رقم الهاتف"
-            >
-              {isCopied ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
-              <span>{isCopied ? 'تم النسخ' : 'نسخ'}</span>
-            </button>
+            {ticket.customerPhone && (
+              <>
+                <a
+                  href={`tel:${dialPhone || ticket.customerPhone}`}
+                  className="inline-flex items-center gap-1 font-mono font-bold text-stone-700 dark:text-stone-200 hover:text-red-700 dark:hover:text-red-400 transition-colors"
+                  title="اتصال بالحريف"
+                >
+                  <PhoneCall size={11} />
+                  <span dir="ltr">{ticket.customerPhone}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => onCopyPhone(ticket.id, ticket.customerPhone)}
+                  className="inline-flex items-center gap-0.5 text-[10px] text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer transition-colors"
+                  title="نسخ رقم الهاتف"
+                >
+                  {isCopied ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                  <span>{isCopied ? 'تم النسخ' : 'نسخ'}</span>
+                </button>
+              </>
+            )}
             {ticket.customerName && (
               <>
-                <span aria-hidden="true">·</span>
+                {ticket.customerPhone && <span aria-hidden="true">·</span>}
                 <span>{ticket.customerName}</span>
               </>
             )}
-            <span aria-hidden="true">·</span>
+            {(ticket.customerPhone || ticket.customerName) && <span aria-hidden="true">·</span>}
             <span dir="ltr" className="font-mono text-[10px]">{formatDateTimeTN(ticket.createdAt)}</span>
             {days >= 1 && (
               <>
@@ -1016,7 +1016,6 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
     const cleanNote = editNote.trim();
 
     if (!cleanModel) return setEditError('الرجاء إدخال نوع الهاتف');
-    if (!cleanPhone) return setEditError('الرجاء إدخال رقم هاتف الحريف');
     if (editFaults.length === 0 && !cleanNote) return setEditError('اختر نوع العطل أو اكتب وصف العطل');
 
     let parsedPrice: number | undefined;
@@ -1267,7 +1266,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-bold">رقم هاتف الحريف</label>
+                  <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-medium">رقم هاتف الحريف (اختياري)</label>
                   <input
                     type="tel"
                     dir="ltr"
@@ -1397,9 +1396,11 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                   <span className="font-extrabold text-stone-900 dark:text-stone-100">
                     <span dir="ltr" className="inline-block">{payTicket.phoneModel}</span>
                   </span>
-                  <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
-                    {payTicket.customerPhone}
-                  </span>
+                  {payTicket.customerPhone && (
+                    <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
+                      {payTicket.customerPhone}
+                    </span>
+                  )}
                 </div>
                 {payInfo.hasEstimated && (
                   <div className="text-[11px] text-stone-600 dark:text-stone-300 tabular-nums flex items-center gap-2 flex-wrap">
@@ -1541,9 +1542,11 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                   <span className="font-extrabold text-stone-900 dark:text-stone-100">
                     <span dir="ltr" className="inline-block">{deliverTicket.phoneModel}</span>
                   </span>
-                  <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
-                    {deliverTicket.customerPhone}
-                  </span>
+                  {deliverTicket.customerPhone && (
+                    <span dir="ltr" className="font-mono text-[11px] font-bold text-stone-600 dark:text-stone-300 tabular-nums">
+                      {deliverTicket.customerPhone}
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-red-800 dark:text-red-300 font-bold">
                   {(Array.isArray(deliverTicket.faults) ? deliverTicket.faults : []).join(' · ') || 'غير محدد'}
