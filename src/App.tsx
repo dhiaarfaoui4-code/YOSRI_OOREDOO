@@ -11,6 +11,7 @@ import {
 import { 
   Item, Sale, OtherIncome, Debt, DebtLine, CardStockEntry, Expense, 
   ForfaitPlan, ForfaitBalance, AuditLogEntry, AppTab, AppRole, SparePart, RepairTicket, RepairStatus,
+  SupplierDebt, SupplierPayment,
   PendingSale, PendingSaleLine, PendingStockStep, PendingDebtPayment, PendingDebtPaymentStatus, PendingDeleteDebt, PendingDeleteDebtStatus, PendingDeleteHistorySale, PendingDeleteHistorySaleStatus
 } from './types';
 import {
@@ -34,6 +35,7 @@ import { ShiftHandoverModal } from './components/ShiftHandoverModal';
 import { PayDebtModal, PayDebtModalTarget } from './components/PayDebtModal';
 import { DebtsTab } from './components/DebtsTab';
 import { RepairsTab, AddRepairPayload, DeliverRepairDebtPayload } from './components/RepairsTab';
+import { SuppliersTab, AddSupplierDebtPayload, PaySupplierDebtPayload } from './components/SuppliersTab';
 import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './components/SmartDateInput';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
@@ -295,6 +297,7 @@ export default function App() {
   const [otherIncome, setOtherIncome] = useState<OtherIncome[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
   const [repairs, setRepairs] = useState<RepairTicket[]>([]);
+  const [supplierDebts, setSupplierDebts] = useState<SupplierDebt[]>([]);
   const [cardStock, setCardStock] = useState<CardStockEntry[]>([]);
   const [cashRegister, setCashRegister] = useState<number>(0);
   const [startingCashInput, setStartingCashInput] = useState<string>('');
@@ -1162,18 +1165,19 @@ export default function App() {
         safeFetch('/spareParts.json'),
         safeFetch('/telegramConfig.json'),
         safeFetch('/lastCashResetTimestamp.json'),
-        safeFetch('/repairs.json')
+        safeFetch('/repairs.json'),
+        safeFetch('/supplierDebts.json')
       ]);
 
       const [
         itemsRes, salesRes, otherIncomeRes, debtsRes, cardStockRes,
         cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes, auditRes, pinRes, whatsappConfigRes,
-        sparePartsRes, telegramConfigRes, lastResetRes, repairsRes
+        sparePartsRes, telegramConfigRes, lastResetRes, repairsRes, supplierDebtsRes
       ] = results;
 
       const anyNetworkSuccess = [
         itemsRes, salesRes, otherIncomeRes, debtsRes, cardStockRes,
-        cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes, repairsRes
+        cashRegisterRes, expensesRes, plansRes, balanceRes, photoPaperStockRes, repairsRes, supplierDebtsRes
       ].some(r => r.ok);
 
       if (!anyNetworkSuccess) {
@@ -1288,6 +1292,7 @@ export default function App() {
       }
       if (expensesRes.ok) setExpenses(parseRawWithKeys<Expense>(expensesRes.data));
       if (sparePartsRes.ok) setSpareParts(parseRawWithKeys<SparePart>(sparePartsRes.data));
+      if (supplierDebtsRes.ok) setSupplierDebts(parseRawWithKeys<SupplierDebt>(supplierDebtsRes.data));
       if (repairsRes.ok) {
         const rawRepairs = parseRawWithKeys<RepairTicket>(repairsRes.data);
         const cleanupPatch: Record<string, null> = {};
@@ -4104,6 +4109,184 @@ export default function App() {
     });
   };
 
+  // ---- 5B. Supplier Debts Actions (Manager Only — completely separate from cash drawer) ----
+  const handleAddSupplierDebt = async (payload: AddSupplierDebtPayload): Promise<boolean> => {
+    const cleanName = payload.supplierName.trim();
+    if (!cleanName) {
+      triggerToast('❌ الرجاء إدخال اسم الفورنيسور');
+      return false;
+    }
+    const totalAmt = roundTND(payload.amount);
+    if (!Number.isFinite(totalAmt) || totalAmt <= 0) {
+      triggerToast('❌ مبلغ الفاتورة غير صالح');
+      return false;
+    }
+    const downAmt = roundTND(Math.max(0, payload.downPayment || 0));
+    if (downAmt > totalAmt + 0.0001) {
+      triggerToast('❌ التسبيق لا يمكن أن يكون أكبر من مبلغ الفاتورة');
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const id = `sup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const payments: SupplierPayment[] = [];
+
+    if (downAmt > 0.001) {
+      payments.push({
+        id: `spay_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        amount: downAmt,
+        date: nowIso,
+        note: 'تسبيق عند التسجيل'
+      });
+    }
+
+    const newEntry: SupplierDebt = {
+      id,
+      supplierName: cleanName,
+      ...(payload.supplierPhone ? { supplierPhone: payload.supplierPhone.trim() } : {}),
+      amount: totalAmt,
+      paid: downAmt,
+      ...(payload.note ? { note: payload.note.trim() } : {}),
+      date: nowIso,
+      status: downAmt >= totalAmt - 0.001 ? 'paid' : 'open',
+      ...(payments.length > 0 ? { payments } : {})
+    };
+
+    const prevDebts = supplierDebts;
+    setSupplierDebts(prev => [newEntry, ...prev]);
+
+    const ok = await putWithOutbox(`/supplierDebts/${newEntry.id}.json`, newEntry);
+    if (!ok.success) {
+      setSupplierDebts(prevDebts);
+      triggerToast('❌ تعذر حفظ دين الفورنيسور، تم التراجع');
+      return false;
+    }
+
+    logAudit(
+      'edit',
+      `تسجيل دين فورنيسور (${cleanName}): ${totalAmt.toFixed(3)} د.ت${downAmt > 0 ? ` • تسبيق: ${downAmt.toFixed(3)} د.ت` : ''}`
+    );
+    triggerToast(
+      ok.pending
+        ? '⏳ تم حفظ دين الفورنيسور محلياً وسيُزامن لاحقاً'
+        : `✅ تم تسجيل دين الفورنيسور: ${cleanName}`
+    );
+    return true;
+  };
+
+  const handlePaySupplierDebt = async (payload: PaySupplierDebtPayload): Promise<boolean> => {
+    const payAmt = roundTND(payload.amount);
+    if (!Number.isFinite(payAmt) || payAmt <= 0) {
+      triggerToast('❌ الرجاء إدخال مبلغ دفع صحيح');
+      return false;
+    }
+
+    const prevDebts = supplierDebts;
+    const nowIso = new Date().toISOString();
+    let remainingToApply = payAmt;
+    const updates: Array<{ id: string; next: SupplierDebt }> = [];
+
+    for (const debtId of payload.debtIds) {
+      if (remainingToApply <= 0.0005) break;
+      const target = supplierDebts.find(d => d.id === debtId);
+      if (!target || target.status !== 'open') continue;
+      const owed = Math.max(0, roundTND((target.amount || 0) - (target.paid || 0)));
+      if (owed <= 0.0005) continue;
+
+      const applied = roundTND(Math.min(owed, remainingToApply));
+      const newPaid = roundTND((target.paid || 0) + applied);
+      const paymentEntry: SupplierPayment = {
+        id: `spay_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        amount: applied,
+        date: nowIso,
+        ...(payload.note ? { note: payload.note } : {})
+      };
+      updates.push({
+        id: target.id,
+        next: {
+          ...target,
+          paid: newPaid,
+          status: newPaid >= target.amount - 0.001 ? 'paid' : 'open',
+          payments: [...(target.payments || []), paymentEntry]
+        }
+      });
+      remainingToApply = roundTND(remainingToApply - applied);
+    }
+
+    if (updates.length === 0) {
+      triggerToast('❌ لا توجد فواتير مفتوحة لتسديدها');
+      return false;
+    }
+
+    const actualPaidTotal = roundTND(payAmt - remainingToApply);
+    const updatedMap = new Map(updates.map(u => [u.id, u.next]));
+    setSupplierDebts(prev => prev.map(d => updatedMap.get(d.id) || d));
+
+    const patchBody: Record<string, SupplierDebt> = {};
+    for (const u of updates) {
+      patchBody[u.id] = u.next;
+    }
+    const patchRes = await patchWithOutbox('/supplierDebts.json', patchBody);
+    if (!patchRes.success) {
+      setSupplierDebts(prevDebts);
+      triggerToast('❌ تعذر حفظ عملية التسديد، تم التراجع');
+      return false;
+    }
+
+    logAudit('edit', `تسديد للفورنيسور ${payload.supplierName}: ${actualPaidTotal.toFixed(3)} د.ت`);
+    triggerToast(
+      patchRes.pending
+        ? '⏳ تم تسجيل التسديد محلياً وسيُزامن لاحقاً'
+        : `✅ تم تسديد ${actualPaidTotal.toFixed(3)} د.ت للفورنيسور ${payload.supplierName}`
+    );
+    return true;
+  };
+
+  const handleEditSupplierInfo = async (debtIds: string[], newName: string, newPhone: string): Promise<boolean> => {
+    const cleanName = newName.trim();
+    if (!cleanName || debtIds.length === 0) return false;
+    const cleanPhone = newPhone.trim();
+    const prevDebts = supplierDebts;
+    const idSet = new Set(debtIds);
+    const patchBody: Record<string, any> = {};
+
+    setSupplierDebts(prev =>
+      prev.map(d => {
+        if (!idSet.has(d.id)) return d;
+        patchBody[`${d.id}/supplierName`] = cleanName;
+        patchBody[`${d.id}/supplierPhone`] = cleanPhone || null;
+        return { ...d, supplierName: cleanName, supplierPhone: cleanPhone || undefined };
+      })
+    );
+
+    const ok = await patchWithOutbox('/supplierDebts.json', patchBody);
+    if (!ok.success) {
+      setSupplierDebts(prevDebts);
+      triggerToast('❌ تعذر تعديل بيانات الفورنيسور');
+      return false;
+    }
+    logAudit('edit', `تعديل بيانات الفورنيسور إلى "${cleanName}"`);
+    triggerToast('✅ تم تحديث بيانات الفورنيسور');
+    return true;
+  };
+
+  const handleDeleteSupplierDebt = async (debtId: string): Promise<void> => {
+    const target = supplierDebts.find(d => d.id === debtId);
+    if (!target) return;
+    if (!await promptAndVerifyPin(`هل ترغب فعلاً بحذف دين الفورنيسور "${target.supplierName}" (${target.amount.toFixed(3)} د.ت)؟`)) return;
+
+    const prevDebts = supplierDebts;
+    setSupplierDebts(prev => prev.filter(d => d.id !== debtId));
+    const ok = await putWithOutbox(`/supplierDebts/${debtId}.json`, null);
+    if (!ok.success) {
+      setSupplierDebts(prevDebts);
+      triggerToast('❌ فشل حذف السجل، تم التراجع');
+      return;
+    }
+    logAudit('delete', `حذف دين فورنيسور "${target.supplierName}" (${target.amount.toFixed(3)} د.ت)`);
+    triggerToast(ok.pending ? '⏳ تم حذف السجل محلياً وسيُزامن لاحقاً' : '✅ تم حذف دين الفورنيسور');
+  };
+
   // ---- 6. Unified Billing Cart Logic ----
   const handleAddToCart = () => {
     if (incomeType === 'item') {
@@ -5790,6 +5973,14 @@ export default function App() {
 
   const overdueDebtsCount = overdueOpenDebts.length;
 
+  const totalSupplierOwed = useMemo(
+    () =>
+      supplierDebts
+        .filter(d => d.status === 'open')
+        .reduce((s, d) => s + Math.max(0, roundTND((d.amount || 0) - (d.paid || 0))), 0),
+    [supplierDebts]
+  );
+
   // Send one-time overdue debt notifications (Telegram + WhatsApp + in-app toast) per debtId:dueDate:channel
   const isNotifyingOverdueRef = useRef(false);
   const failedOverdueAttemptRef = useRef<Set<string>>(new Set());
@@ -6038,6 +6229,36 @@ export default function App() {
     []
   );
   const activeRepairsCount = repairs.length;
+
+  // Stable handlers for SuppliersTab (Manager Only)
+  const supplierHandlersRef = useRef({
+    handleAddSupplierDebt,
+    handlePaySupplierDebt,
+    handleEditSupplierInfo,
+    handleDeleteSupplierDebt
+  });
+  supplierHandlersRef.current = {
+    handleAddSupplierDebt,
+    handlePaySupplierDebt,
+    handleEditSupplierInfo,
+    handleDeleteSupplierDebt
+  };
+  const stableOnAddSupplierDebt = useCallback(
+    (payload: AddSupplierDebtPayload) => supplierHandlersRef.current.handleAddSupplierDebt(payload),
+    []
+  );
+  const stableOnPaySupplierDebt = useCallback(
+    (payload: PaySupplierDebtPayload) => supplierHandlersRef.current.handlePaySupplierDebt(payload),
+    []
+  );
+  const stableOnEditSupplierInfo = useCallback(
+    (debtIds: string[], newName: string, newPhone: string) => supplierHandlersRef.current.handleEditSupplierInfo(debtIds, newName, newPhone),
+    []
+  );
+  const stableOnDeleteSupplierDebt = useCallback(
+    (debtId: string) => supplierHandlersRef.current.handleDeleteSupplierDebt(debtId),
+    []
+  );
 
   // Render variables
   const paidDebts = useMemo(
@@ -6481,17 +6702,30 @@ export default function App() {
               <span>الصيانة{activeRepairsCount > 0 ? ` (${activeRepairsCount})` : ''}</span>
             </button>
             {currentRole === 'manager' && (
-              <button 
-                onClick={() => setCurrentTab('dashboard')}
-                className={`flex-1 min-w-[95px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none ${
-                  currentTab === 'dashboard' 
-                    ? 'bg-red-700 text-white shadow-md shadow-red-700/15 scale-[1.03]' 
-                    : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
-                }`}
-              >
-                <span>📊</span>
-                <span>لوحة التحكم</span>
-              </button>
+              <>
+                <button 
+                  onClick={() => setCurrentTab('suppliers')}
+                  className={`flex-1 min-w-[105px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none whitespace-nowrap shrink-0 tabular-nums ${
+                    currentTab === 'suppliers' 
+                      ? 'bg-indigo-700 text-white shadow-md shadow-indigo-700/15 scale-[1.03]' 
+                      : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
+                  }`}
+                >
+                  <span>🏢</span>
+                  <span>الفورنيسارات</span>
+                </button>
+                <button 
+                  onClick={() => setCurrentTab('dashboard')}
+                  className={`flex-1 min-w-[95px] py-2 px-3 text-xs font-black text-center rounded-xl transition-all duration-200 cursor-pointer flex items-center justify-center gap-1.5 select-none ${
+                    currentTab === 'dashboard' 
+                      ? 'bg-red-700 text-white shadow-md shadow-red-700/15 scale-[1.03]' 
+                      : 'text-stone-600 hover:bg-stone-100/80 hover:text-stone-800'
+                  }`}
+                >
+                  <span>📊</span>
+                  <span>لوحة التحكم</span>
+                </button>
+              </>
             )}
             {currentRole === 'manager' && (
               <>
@@ -6624,7 +6858,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="bg-stone-900 text-stone-100 p-4 rounded-2xl border border-stone-800 shadow-md flex flex-col justify-between">
                     <div className="flex justify-between items-center">
                       <span className="text-xs text-amber-400 font-bold">
@@ -6653,6 +6887,21 @@ export default function App() {
                       الديون غير الخالصة لجميع الحرفاء
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentTab('suppliers')}
+                    className="p-4 rounded-2xl text-center flex flex-col justify-between border cursor-pointer transition-all hover:scale-[1.01] bg-indigo-50/80 border-indigo-200 hover:bg-indigo-100/80"
+                  >
+                    <span className="text-xs font-bold text-indigo-800">
+                      🏢 ديون الفورنيسارات
+                    </span>
+                    <div className="font-mono text-2xl font-black mt-1 text-indigo-900">
+                      {totalSupplierOwed.toFixed(3)} د.ت
+                    </div>
+                    <div className="text-[10px] font-bold border-t pt-1 mt-1 text-indigo-700 border-indigo-200/60">
+                      اضغط لإدارة حسابات المزوّدين
+                    </div>
+                  </button>
                 </div>
 
                 {totalManagerDebtPayment > 0 && (
@@ -8651,6 +8900,17 @@ export default function App() {
                 onRecordRepairPayment={stableOnRecordRepairPayment}
                 onDeliverRepair={stableOnDeliverRepair}
                 onDeleteRepair={stableOnDeleteRepair}
+              />
+            )}
+
+            {/* TAB 4C: SUPPLIERS DEBTS (Manager Only) */}
+            {currentTab === 'suppliers' && currentRole === 'manager' && (
+              <SuppliersTab
+                supplierDebts={supplierDebts}
+                onAddSupplierDebt={stableOnAddSupplierDebt}
+                onPaySupplierDebt={stableOnPaySupplierDebt}
+                onEditSupplierInfo={stableOnEditSupplierInfo}
+                onDeleteSupplierDebt={stableOnDeleteSupplierDebt}
               />
             )}
 

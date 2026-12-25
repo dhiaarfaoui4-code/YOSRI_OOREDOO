@@ -144,7 +144,26 @@ export interface RepairTicket {
   repairIncomeId?: string;     // معرّف عملية التسجيل في الكاسة والمبيعات عند الدفع المسبق أو التسليم
 }
 
-export type AppTab = 'dashboard' | 'stock' | 'income' | 'debts' | 'repairs' | 'history' | 'settings';
+export interface SupplierPayment {
+  id: string;
+  amount: number;
+  date: string;
+  note?: string;
+}
+
+export interface SupplierDebt {
+  id: string;
+  supplierName: string;
+  supplierPhone?: string;
+  amount: number;       // إجمالي الفاتورة أو الدين
+  paid: number;         // مجموع ما تم سداده
+  note?: string;        // تفاصيل (مثال: شاشات، كابلات، فاتورة عدد...)
+  date: string;         // تاريخ التسجيل (ISO)
+  status: 'open' | 'paid';
+  payments?: SupplierPayment[];
+}
+
+export type AppTab = 'dashboard' | 'stock' | 'income' | 'debts' | 'repairs' | 'suppliers' | 'history' | 'settings';
 export type AppRole = 'manager' | 'seller';
 
 export interface PendingSaleLine {

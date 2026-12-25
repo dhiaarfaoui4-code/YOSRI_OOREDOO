@@ -934,33 +934,6 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
     return [...sorted].sort((a, b) => getDebtRank(b) - getDebtRank(a));
   }, [debts, normalizedQuery, rawSearchTrimmed, sortBy]);
 
-  const overdueStats = useMemo(() => {
-    let overdueDebtCount = 0;
-    let overdueTotalAmount = 0;
-    let dueTodayCount = 0;
-    for (const d of debts) {
-      if (d.status !== 'open') continue;
-      const rem = Math.max(0, roundTND3((d.amount || 0) - (d.paid || 0)));
-      if (rem <= 0.001) continue;
-      const status = getDebtDueStatus(d.dueDate, todayISO);
-      if (status === 'overdue') {
-        overdueDebtCount++;
-        overdueTotalAmount += rem;
-      } else if (status === 'due_today') {
-        dueTodayCount++;
-      }
-    }
-    const overdueCustomerCount = groupedCustomerDebts.filter(
-      g => g.totalRemaining > 0.001 && getGroupDueInfo(g, todayISO).hasOverdue
-    ).length;
-    return {
-      overdueDebtCount,
-      overdueCustomerCount,
-      overdueTotalAmount: roundTND3(overdueTotalAmount),
-      dueTodayCount
-    };
-  }, [debts, groupedCustomerDebts, todayISO]);
-
   const visibleCustomerGroups = useMemo(() => {
     return openCustomerGroups.slice(0, groupedLimit);
   }, [openCustomerGroups, groupedLimit]);
@@ -1095,28 +1068,6 @@ export const DebtsTab: React.FC<DebtsTabProps> = React.memo(({
               </div>
             </div>
           </div>
-
-          {/* Overdue Summary Banner */}
-          {overdueStats.overdueDebtCount > 0 && (
-            <div className="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-red-100/90 dark:bg-red-950/55 border border-red-400 dark:border-red-600 text-red-950 dark:text-red-100 text-xs">
-              <div className="flex items-start sm:items-center gap-2">
-                <AlertTriangle size={16} className="text-red-600 dark:text-red-400 shrink-0 mt-0.5 sm:mt-0" />
-                <div>
-                  <span className="font-black">
-                    {overdueStats.overdueDebtCount} {overdueStats.overdueDebtCount === 1 ? 'دين فات أجله' : 'ديون فات أجلها'}
-                  </span>
-                  <span className="text-[11px] text-red-800 dark:text-red-300 mr-1.5 tabular-nums">
-                    ({overdueStats.overdueCustomerCount} {overdueStats.overdueCustomerCount === 1 ? 'حريف' : 'حرفاء'} · المجموع {overdueStats.overdueTotalAmount.toFixed(3)} د.ت)
-                  </span>
-                </div>
-              </div>
-              {overdueStats.dueTodayCount > 0 && (
-                <span className="text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-300 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 tabular-nums">
-                  +{overdueStats.dueTodayCount} اليوم
-                </span>
-              )}
-            </div>
-          )}
 
           {/* GROUPED VIEW */}
           {debtViewMode === 'grouped' && (
