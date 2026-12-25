@@ -472,6 +472,8 @@ export default function App() {
 
   const isSyncingRef = useRef<boolean>(false);
   const isMergingCardsRef = useRef<boolean>(false);
+  const lastSyncAtRef = useRef<number>(0);
+  const lastStaticConfigFetchRef = useRef<number>(0);
 
   // ---- Form Inputs ----
   const [newItem, setNewItem] = useState({ name: '', barcode: '', buy: '', sell: '', qty: '', category: 'accessory', imageUrl: '' });
@@ -1058,17 +1060,20 @@ export default function App() {
     resumePendingDeleteDebts,
     resumePendingDebtPayments,
     resumePendingSales,
-    loadAllData: async () => {}
+    loadAllData: async (_options?: { includeStaticConfigs?: boolean }) => {}
   });
 
   // First initialization load & periodic sync
   useEffect(() => {
+    const BACKGROUND_SYNC_INTERVAL_MS = 90_000;
+    const STATIC_CONFIG_TTL_MS = 10 * 60_000;
+    const VISIBILITY_SYNC_STALE_MS = 30_000;
     let active = true;
     const unsubOutbox = subscribeOutboxChange((count) => {
       if (active) setOutboxCount(count);
     });
 
-    async function runRecoveryAndSync() {
+    async function runRecoveryAndSync(forceStatic = false) {
       if (isSyncingRef.current) return;
       isSyncingRef.current = true;
       try {
@@ -1079,7 +1084,11 @@ export default function App() {
         await flushOutbox((sent) => {
           if (active && sent > 0) triggerToast(`✅ تم إرسال ${sent} عملية معلقة من وضع عدم الاتصال`);
         });
-        await syncHandlersRef.current.loadAllData();
+        const includeStaticConfigs =
+          forceStatic ||
+          lastStaticConfigFetchRef.current === 0 ||
+          Date.now() - lastStaticConfigFetchRef.current >= STATIC_CONFIG_TTL_MS;
+        await syncHandlersRef.current.loadAllData({ includeStaticConfigs });
       } finally {
         isSyncingRef.current = false;
       }
@@ -1108,19 +1117,37 @@ export default function App() {
         await ensureAuth(2);
       }
 
-      await runRecoveryAndSync();
+      await runRecoveryAndSync(true);
     }
     init();
 
-    // Setup periodic sync using live refs so state closures never go stale
+    // Pause background polling while tab is hidden to conserve Firebase quota
     const interval = setInterval(() => {
-      runRecoveryAndSync();
-    }, 15000);
+      if (document.hidden) return;
+      runRecoveryAndSync(false);
+    }, BACKGROUND_SYNC_INTERVAL_MS);
+
+    // Refresh promptly when returning to the app after being away
+    const handleVisibilityChange = () => {
+      if (!document.hidden && Date.now() - lastSyncAtRef.current >= VISIBILITY_SYNC_STALE_MS) {
+        runRecoveryAndSync(false);
+      }
+    };
+
+    // Flush offline queue and refresh as soon as connectivity returns
+    const handleOnline = () => {
+      runRecoveryAndSync(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       active = false;
       unsubOutbox();
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -1137,7 +1164,9 @@ export default function App() {
     }
   };
 
-  const loadAllData = async () => {
+  const loadAllData = async (options?: { includeStaticConfigs?: boolean }) => {
+    const shouldFetchStatic = options?.includeStaticConfigs ?? true;
+    const skippedFetch = Promise.resolve({ ok: false, data: null });
     const safeFetch = async (path: string): Promise<{ ok: boolean; data: any }> => {
       try {
         const data = await fetchJsonWithRetry(path);
@@ -1156,14 +1185,14 @@ export default function App() {
         safeFetch('/cardStock.json'),
         safeFetch('/cashRegister.json'),
         safeFetch('/expenses.json'),
-        safeFetch('/forfaitPlans.json'),
+        shouldFetchStatic ? safeFetch('/forfaitPlans.json') : skippedFetch,
         safeFetch('/forfaitBalance.json'),
         safeFetch('/photoPaperStock.json'),
         Promise.resolve({ ok: true, data: null }),
-        safeFetch('/pin.json'),
-        safeFetch('/whatsappConfig.json'),
+        shouldFetchStatic ? safeFetch('/pin.json') : skippedFetch,
+        shouldFetchStatic ? safeFetch('/whatsappConfig.json') : skippedFetch,
         safeFetch('/spareParts.json'),
-        safeFetch('/telegramConfig.json'),
+        shouldFetchStatic ? safeFetch('/telegramConfig.json') : skippedFetch,
         safeFetch('/lastCashResetTimestamp.json'),
         safeFetch('/repairs.json'),
         safeFetch('/supplierDebts.json')
@@ -1399,6 +1428,10 @@ export default function App() {
       }
 
       setConnectionStatus('connected');
+      lastSyncAtRef.current = Date.now();
+      if (shouldFetchStatic && (plansRes.ok || pinRes.ok || whatsappConfigRes.ok || telegramConfigRes.ok)) {
+        lastStaticConfigFetchRef.current = Date.now();
+      }
     } catch (e) {
       setConnectionStatus('offline');
     }
