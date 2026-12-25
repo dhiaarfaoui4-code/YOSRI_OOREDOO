@@ -3,12 +3,15 @@ import {
   Wrench, Smartphone, PhoneCall, Plus, Search, Pencil, Trash2,
   Check, Copy, X, ArrowUpDown, CheckCircle2, Printer, ChevronDown,
   Monitor, PlugZap, BatteryCharging, Mic, LockOpen, Layers,
-  Power, Volume2, Camera, Shield, Cpu, Droplets, Banknote, RotateCcw
+  Power, Volume2, Camera, Shield, Cpu, Droplets, Banknote, RotateCcw,
+  CreditCard, Calendar
 } from 'lucide-react';
 import { RepairTicket, RepairStatus, AppRole } from '../types';
 import { RepairReceiptModal } from './RepairReceiptModal';
 import { PhoneModelInput } from './PhoneModelInput';
 import { rememberPhoneModel } from '../data/phoneModels';
+import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './SmartDateInput';
+import { CustomerDebtGroup, findCustomerSuggestionsFromGroups } from '../utils/customerDebtMatcher';
 
 interface FaultItem {
   value: string;
@@ -148,16 +151,29 @@ export interface AddRepairPayload {
   paidAmount?: number;
 }
 
+export interface DeliverRepairDebtPayload {
+  customerName: string;
+  customerPhone?: string;
+  dueDate?: string;
+  downPayment?: number;
+}
+
 const QUICK_REPAIR_PRICES: readonly number[] = [15, 20, 30, 40, 50, 60, 80, 100, 120, 150];
 
 export interface RepairsTabProps {
   repairs: RepairTicket[];
+  groupedCustomerDebts: CustomerDebtGroup[];
   currentRole: AppRole;
   onAddRepair: (payload: AddRepairPayload) => Promise<RepairTicket | null>;
   onUpdateRepair: (id: string, updates: Partial<RepairTicket>) => Promise<boolean>;
   onUpdateRepairStatus: (id: string, status: RepairStatus) => Promise<boolean>;
   onRecordRepairPayment: (id: string, amount: number) => Promise<boolean>;
-  onDeliverRepair: (id: string, price: number, refundPrepaid?: boolean) => Promise<boolean>;
+  onDeliverRepair: (
+    id: string,
+    price: number,
+    refundPrepaid?: boolean,
+    debtPayload?: DeliverRepairDebtPayload
+  ) => Promise<boolean>;
   onDeleteRepair: (id: string) => void;
 }
 
@@ -833,6 +849,7 @@ const RepairCard: React.FC<RepairCardProps> = React.memo(({
 
 export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   repairs,
+  groupedCustomerDebts,
   currentRole,
   onAddRepair,
   onUpdateRepair,
@@ -901,16 +918,33 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
     }
   };
 
-  // Deliver modal state (price prompt -> records directly into cash register & sales)
+  // Deliver modal state (price prompt -> records directly into cash register & sales, or into Debts)
   const [deliverTicket, setDeliverTicket] = useState<RepairTicket | null>(null);
   const [deliverPrice, setDeliverPrice] = useState('');
+  const [deliverMode, setDeliverMode] = useState<'cash' | 'debt'>('cash');
+  const [debtCustomerName, setDebtCustomerName] = useState('');
+  const [debtCustomerPhone, setDebtCustomerPhone] = useState('');
+  const [debtDownPayment, setDebtDownPayment] = useState('');
+  const [debtDueDate, setDebtDueDate] = useState('');
   const [showExtraCharge, setShowExtraCharge] = useState(false);
   const [deliverError, setDeliverError] = useState('');
   const [isDelivering, setIsDelivering] = useState(false);
 
+  const deferredDebtName = useDeferredValue(debtCustomerName);
+  const deferredDebtPhone = useDeferredValue(debtCustomerPhone);
+  const debtCustomerSuggestions = useMemo(() => {
+    if (!deliverTicket || deliverMode !== 'debt') return [];
+    return findCustomerSuggestionsFromGroups(deferredDebtName, deferredDebtPhone, groupedCustomerDebts, 48);
+  }, [deliverTicket, deliverMode, deferredDebtName, deferredDebtPhone, groupedCustomerDebts]);
+
   const openDeliverModal = useCallback((ticket: RepairTicket) => {
     const info = getRepairPaymentInfo(ticket);
     setDeliverTicket(ticket);
+    setDeliverMode('cash');
+    setDebtCustomerName(ticket.customerName || '');
+    setDebtCustomerPhone(ticket.customerPhone || '');
+    setDebtDownPayment('');
+    setDebtDueDate('');
     setShowExtraCharge(false);
     if (info.isFullyPaid) {
       setDeliverPrice('');
@@ -927,6 +961,7 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
   const closeDeliverModal = useCallback(() => {
     if (isDelivering) return;
     setDeliverTicket(null);
+    setDeliverMode('cash');
     setShowExtraCharge(false);
     setDeliverError('');
   }, [isDelivering]);
@@ -940,10 +975,16 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
     if (!deliverTicket || isDelivering) return;
 
     let amount = 0;
+    let debtPayload: DeliverRepairDebtPayload | undefined;
+
     if (!allowZero && !refundPrepaid) {
       const trimmed = deliverPrice.trim();
       if (!trimmed) {
-        setDeliverError('أدخل السعر المستلم من الحريف أو اختر التسليم بدون مبلغ');
+        setDeliverError(
+          deliverMode === 'debt'
+            ? 'أدخل مبلغ التصليح لتسجيله كدين'
+            : 'أدخل السعر المستلم من الحريف أو اختر التسليم بدون مبلغ'
+        );
         return;
       }
       const parsed = parseFloat(trimmed);
@@ -952,15 +993,46 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
         return;
       }
       amount = Math.round((parsed + Number.EPSILON) * 1000) / 1000;
+
+      if (deliverMode === 'debt') {
+        const cleanName = debtCustomerName.trim();
+        if (!cleanName) {
+          setDeliverError('الرجاء إدخال اسم الحريف لتسجيل الدين في الدفتر');
+          return;
+        }
+        let downPay = 0;
+        const rawDown = debtDownPayment.trim();
+        if (rawDown !== '') {
+          const parsedDown = parseFloat(rawDown);
+          if (!Number.isFinite(parsedDown) || parsedDown < 0) {
+            setDeliverError('الدفعة الأولى غير صالحة');
+            return;
+          }
+          downPay = Math.round((parsedDown + Number.EPSILON) * 1000) / 1000;
+          if (downPay >= amount - 0.0005) {
+            setDeliverError('الدفعة الأولى تساوي أو تفوق المبلغ — استعمل «تسليم خالص (كاش)»');
+            return;
+          }
+        }
+        debtPayload = {
+          customerName: cleanName,
+          customerPhone: debtCustomerPhone.trim() || undefined,
+          dueDate: debtDueDate || undefined,
+          downPayment: downPay > 0 ? downPay : undefined
+        };
+      }
     }
 
     setDeliverError('');
     setIsDelivering(true);
     try {
-      const ok = await onDeliverRepair(deliverTicket.id, amount, refundPrepaid);
+      const ok = await onDeliverRepair(deliverTicket.id, amount, refundPrepaid, debtPayload);
       if (ok) {
         setDeliverTicket(null);
         setDeliverPrice('');
+        setDeliverMode('cash');
+        setDebtDownPayment('');
+        setDebtDueDate('');
         setShowExtraCharge(false);
       }
     } finally {
@@ -1512,19 +1584,25 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
               if (e.key === 'Escape') closeDeliverModal();
             }}
           >
-            <div
-              className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md shadow-2xl animate-scale-up space-y-3.5"
-              onClick={e => e.stopPropagation()}
-            >
+              <div
+                className="bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 p-5 sm:p-6 w-full max-w-md max-h-[92vh] overflow-y-auto shadow-2xl animate-scale-up space-y-3.5"
+                onClick={e => e.stopPropagation()}
+              >
               <div className="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
                 <h3 className="font-extrabold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-1.5">
-                  <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400" />
+                  {deliverMode === 'debt' ? (
+                    <CreditCard size={16} className="text-rose-700 dark:text-rose-400" />
+                  ) : (
+                    <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400" />
+                  )}
                   <span>
-                    {payInfo.isFullyPaid
-                      ? 'تسليم الهاتف (خالص مسبقاً)'
-                      : payInfo.isPartiallyPaid
-                        ? 'تسليم الهاتف واستكمال المبلغ'
-                        : 'تسليم الهاتف وتسجيل السعر بالكاسة'}
+                    {deliverMode === 'debt'
+                      ? 'تسليم الهاتف بدين (آجل)'
+                      : payInfo.isFullyPaid
+                        ? 'تسليم الهاتف (خالص مسبقاً)'
+                        : payInfo.isPartiallyPaid
+                          ? 'تسليم الهاتف واستكمال المبلغ'
+                          : 'تسليم الهاتف وتسجيل السعر بالكاسة'}
                   </span>
                 </h3>
                 <button
@@ -1583,9 +1661,51 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
               <form onSubmit={e => handleConfirmDeliver(e, false, false)} className="space-y-3">
                 {showPriceInput ? (
                   <>
+                    {/* Cash vs Debt mode toggle */}
+                    {!isUnrepairable && (
+                      <div className="grid grid-cols-2 gap-1 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeliverMode('cash');
+                            setDeliverError('');
+                          }}
+                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                            deliverMode === 'cash'
+                              ? 'bg-emerald-700 text-white shadow-xs'
+                              : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <CheckCircle2 size={12} />
+                          <span>تسليم خالص (كاش)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeliverMode('debt');
+                            setDeliverError('');
+                          }}
+                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                            deliverMode === 'debt'
+                              ? 'bg-rose-700 text-white shadow-xs'
+                              : 'text-stone-600 dark:text-stone-300 hover:text-rose-700 dark:hover:text-rose-300'
+                          }`}
+                        >
+                          <CreditCard size={12} />
+                          <span>تسليم بدين</span>
+                        </button>
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-[11px] text-stone-700 dark:text-stone-300 mb-1.5 font-extrabold">
-                        {payInfo.paidAmt > 0 ? 'المبلغ الإضافي المستلم الآن (د.ت)' : 'المبلغ المستلم من الحريف (د.ت)'}
+                        {deliverMode === 'debt'
+                          ? payInfo.paidAmt > 0
+                            ? 'المبلغ المتبقي للتسجيل كدين (د.ت)'
+                            : 'مبلغ التصليح المسجّل كدين (د.ت)'
+                          : payInfo.paidAmt > 0
+                            ? 'المبلغ الإضافي المستلم الآن (د.ت)'
+                            : 'المبلغ المستلم من الحريف (د.ت)'}
                       </label>
                       <input
                         type="number"
@@ -1598,11 +1718,17 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                           setDeliverPrice(e.target.value);
                           if (deliverError) setDeliverError('');
                         }}
-                        className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:ring-emerald-700/30 focus:border-emerald-700 focus:outline-none"
+                        className={`w-full bg-stone-50 dark:bg-stone-800 border border-stone-300 dark:border-stone-700 px-3.5 py-2.5 rounded-xl text-base text-stone-900 dark:text-stone-100 font-mono font-extrabold text-center tabular-nums focus:ring-2 focus:outline-none ${
+                          deliverMode === 'debt'
+                            ? 'focus:ring-rose-700/30 focus:border-rose-700'
+                            : 'focus:ring-emerald-700/30 focus:border-emerald-700'
+                        }`}
                       />
-                      <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
-                        سيُسجَّل {payInfo.paidAmt > 0 ? 'المبلغ الإضافي فقط' : 'المبلغ'} في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> ويُحذف الهاتف تلقائياً من قاعدة البيانات لتوفير المساحة.
-                      </p>
+                      {deliverMode === 'cash' && (
+                        <p className="text-[10px] text-stone-500 dark:text-stone-400 mt-1.5 text-center leading-relaxed">
+                          سيُسجَّل {payInfo.paidAmt > 0 ? 'المبلغ الإضافي فقط' : 'المبلغ'} في <span className="font-bold text-stone-700 dark:text-stone-200">الكاسة ومبيعات الخدمات</span> ويُحذف الهاتف تلقائياً من قاعدة البيانات لتوفير المساحة.
+                        </p>
+                      )}
                     </div>
 
                     <div className="space-y-1.5">
@@ -1620,7 +1746,9 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                               }}
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition-colors cursor-pointer tabular-nums ${
                                 active
-                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  ? deliverMode === 'debt'
+                                    ? 'bg-rose-700 text-white border-rose-700'
+                                    : 'bg-emerald-700 text-white border-emerald-700'
                                   : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-700'
                               }`}
                             >
@@ -1630,6 +1758,138 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                         })}
                       </div>
                     </div>
+
+                    {/* Debt fields */}
+                    {deliverMode === 'debt' && !isUnrepairable && (
+                      <div className="p-3 rounded-2xl bg-rose-50/75 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-stone-700 dark:text-stone-300 mb-1 font-extrabold">
+                              اسم الحريف <span className="text-red-700">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="اسم صاحب الدين"
+                              value={debtCustomerName}
+                              onChange={e => {
+                                setDebtCustomerName(e.target.value);
+                                if (deliverError) setDeliverError('');
+                              }}
+                              className="w-full bg-white dark:bg-stone-900 border border-rose-200 dark:border-rose-700/80 px-2.5 py-1.5 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-bold focus:ring-2 focus:ring-rose-500/30 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-medium">
+                              رقم الهاتف (اختياري)
+                            </label>
+                            <input
+                              type="tel"
+                              dir="ltr"
+                              placeholder="98 123 456"
+                              value={debtCustomerPhone}
+                              onChange={e => setDebtCustomerPhone(e.target.value)}
+                              className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 px-2.5 py-1.5 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono text-left focus:ring-2 focus:ring-rose-500/30 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {debtCustomerSuggestions.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {debtCustomerSuggestions.slice(0, 3).map((sug, i) => (
+                              <button
+                                key={`${sug.canonicalName}-${sug.phone || i}`}
+                                type="button"
+                                onClick={() => {
+                                  setDebtCustomerName(sug.canonicalName);
+                                  if (sug.phone) setDebtCustomerPhone(sug.phone);
+                                }}
+                                className="bg-white dark:bg-stone-900 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-stone-800 dark:text-stone-200 px-2 py-0.5 rounded-full text-[10px] border border-rose-200 dark:border-rose-800 cursor-pointer flex items-center gap-1"
+                              >
+                                <span>{sug.canonicalName}</span>
+                                {sug.totalRemaining > 0 && (
+                                  <span className="text-rose-700 dark:text-rose-400 font-mono font-bold tabular-nums">
+                                    ({sug.totalRemaining.toFixed(3)})
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-[10px] text-stone-600 dark:text-stone-400 mb-1 font-medium">
+                            دفعة أولى مدفوعة الآن (اختياري)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.001"
+                            min="0"
+                            placeholder="0.000"
+                            value={debtDownPayment}
+                            onChange={e => {
+                              setDebtDownPayment(e.target.value);
+                              if (deliverError) setDeliverError('');
+                            }}
+                            className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 px-2.5 py-1.5 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono text-center tabular-nums focus:ring-2 focus:ring-rose-500/30 focus:outline-none"
+                          />
+                          {(() => {
+                            const total = parseFloat(deliverPrice);
+                            const dp = parseFloat(debtDownPayment);
+                            if (Number.isFinite(total) && total > 0 && Number.isFinite(dp) && dp > 0 && dp < total) {
+                              return (
+                                <p className="text-[10px] font-bold text-rose-800 dark:text-rose-300 mt-1 text-center tabular-nums">
+                                  في الكاسة الآن: {dp.toFixed(3)} د.ت · المتبقي دين: {(total - dp).toFixed(3)} د.ت
+                                </p>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[10px] text-stone-600 dark:text-stone-400 font-medium flex items-center gap-1">
+                              <Calendar size={11} className="text-rose-700 dark:text-rose-400" />
+                              <span>تاريخ خلاص الدين (اختياري)</span>
+                            </label>
+                            {debtDueDate && (
+                              <button
+                                type="button"
+                                onClick={() => setDebtDueDate('')}
+                                className="text-[10px] text-stone-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                              >
+                                مسح
+                              </button>
+                            )}
+                          </div>
+                          <SmartDateInput
+                            value={debtDueDate}
+                            onChange={setDebtDueDate}
+                            className="w-full bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 px-2.5 py-1.5 rounded-xl text-xs text-stone-900 dark:text-stone-100 font-mono tabular-nums focus:ring-2 focus:ring-rose-500/30 focus:outline-none"
+                          />
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {DUE_DATE_PRESETS.map(preset => {
+                              const target = addDaysISO(preset.days);
+                              const isSelected = debtDueDate === target;
+                              return (
+                                <button
+                                  key={preset.days}
+                                  type="button"
+                                  onClick={() => setDebtDueDate(target)}
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-rose-700 text-white border-rose-700'
+                                      : 'bg-white hover:bg-stone-100 dark:bg-stone-900 dark:hover:bg-stone-800 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="text-center">
@@ -1738,6 +1998,25 @@ export const RepairsTab: React.FC<RepairsTabProps> = React.memo(({
                         </button>
                       </div>
                     </>
+                  ) : deliverMode === 'debt' ? (
+                    <div className="grid grid-cols-[1.6fr_1fr] gap-2">
+                      <button
+                        type="submit"
+                        disabled={isDelivering}
+                        className="bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <CreditCard size={14} />
+                        <span>{isDelivering ? 'جاري التسجيل...' : 'تأكيد التسليم بدين'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDelivering}
+                        onClick={closeDeliverModal}
+                        className="bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-600 dark:text-stone-300 font-bold py-2.5 rounded-xl text-xs cursor-pointer transition-colors"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
                   ) : (
                     <>
                       <button

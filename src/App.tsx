@@ -33,7 +33,7 @@ import { DuplicateProductModal } from './components/DuplicateProductModal';
 import { ShiftHandoverModal } from './components/ShiftHandoverModal';
 import { PayDebtModal, PayDebtModalTarget } from './components/PayDebtModal';
 import { DebtsTab } from './components/DebtsTab';
-import { RepairsTab, AddRepairPayload } from './components/RepairsTab';
+import { RepairsTab, AddRepairPayload, DeliverRepairDebtPayload } from './components/RepairsTab';
 import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './components/SmartDateInput';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
@@ -3853,7 +3853,8 @@ export default function App() {
   const handleDeliverRepair = async (
     id: string,
     price: number,
-    refundPrepaid = false
+    refundPrepaid = false,
+    debtPayload?: DeliverRepairDebtPayload
   ): Promise<boolean> => {
     const prevTicket = repairs.find(r => r.id === id);
     if (!prevTicket) return false;
@@ -3867,12 +3868,62 @@ export default function App() {
           ? prevTicket.estimatedPrice
           : 0;
 
-    // Refund case: customer paid upfront, phone returned / refunded
+    // Refund case / Debt delivery case / Regular cash delivery case
     let removedIncome: OtherIncome | null = null;
     let refundExpense: Expense | null = null;
     let newIncome: OtherIncome | null = null;
+    let newDebt: Debt | null = null;
 
-    if (refundPrepaid && prevPaid > 0) {
+    const faultsList = Array.isArray(prevTicket.faults) ? prevTicket.faults.join(' · ') : '';
+    const faultLabel = faultsList ? ` (${faultsList})` : '';
+
+    if (debtPayload && !refundPrepaid) {
+      const cleanName = debtPayload.customerName.trim();
+      if (!cleanName) {
+        triggerToast('❌ الرجاء إدخال اسم الحريف لتسجيل الدين');
+        return false;
+      }
+      if (roundedPrice <= 0) {
+        triggerToast('❌ الرجاء إدخال مبلغ صحيح أكبر من صفر');
+        return false;
+      }
+      const downPay = debtPayload.downPayment ? roundTND(debtPayload.downPayment) : 0;
+      if (downPay > roundedPrice) {
+        triggerToast('❌ الدفعة الأولى لا يمكن أن تتجاوز مبلغ التصليح');
+        return false;
+      }
+      const cleanPhone = (debtPayload.customerPhone || prevTicket.customerPhone || '').trim() || undefined;
+      const cleanDueDate =
+        debtPayload.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(debtPayload.dueDate.trim())
+          ? debtPayload.dueDate.trim()
+          : undefined;
+      const debtNote = `صيانة: ${prevTicket.phoneModel}${faultLabel}${prevTicket.faultNote ? ` - ${prevTicket.faultNote}` : ''}`;
+
+      if (downPay > 0) {
+        newIncome = {
+          id: `rep_dp_${id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          category: 'service',
+          label: `دفعة أولى صيانة (دين): ${prevTicket.phoneModel}${faultLabel} - ${cleanName}`,
+          amount: downPay,
+          commission: downPay,
+          date: now,
+          qty: 1,
+          destination: 'drawer'
+        };
+      }
+
+      newDebt = {
+        id: `debt_rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+        note: debtNote,
+        amount: roundedPrice,
+        paid: downPay,
+        date: now,
+        dueDate: cleanDueDate,
+        status: downPay >= roundedPrice - 0.001 ? 'paid' : 'open'
+      };
+    } else if (refundPrepaid && prevPaid > 0) {
       const matchingIncome = prevTicket.repairIncomeId
         ? otherIncome.find(o => o.id === prevTicket.repairIncomeId)
         : undefined;
@@ -3904,15 +3955,17 @@ export default function App() {
     if (newIncome) setOtherIncome(prev => [newIncome!, ...prev]);
     if (removedIncome) setOtherIncome(prev => prev.filter(o => o.id !== removedIncome!.id));
     if (refundExpense) setExpenses(prev => [refundExpense!, ...prev]);
+    if (newDebt) setDebts(prev => [newDebt!, ...prev]);
 
     const rollbackAll = () => {
       setRepairs(prev => [prevTicket, ...prev]);
       if (newIncome) setOtherIncome(prev => prev.filter(o => o.id !== newIncome!.id));
       if (removedIncome) setOtherIncome(prev => [removedIncome!, ...prev]);
       if (refundExpense) setExpenses(prev => prev.filter(e => e.id !== refundExpense!.id));
+      if (newDebt) setDebts(prev => prev.filter(d => d.id !== newDebt!.id));
     };
 
-    // 1. Persist financial adjustment first (income or refund)
+    // 1. Persist financial adjustment first (income, refund, and/or debt)
     let finPending = false;
     let depId: string | undefined;
     if (newIncome) {
@@ -3944,6 +3997,18 @@ export default function App() {
       depId = refundExpense.id;
     }
 
+    if (newDebt) {
+      const debtOk = await putWithOutbox(`/debts/${newDebt.id}.json`, newDebt, newDebt.id, depId);
+      if (!debtOk.success) {
+        rollbackAll();
+        if (newIncome) putWithOutbox(`/otherIncome/${newIncome.id}.json`, null).catch(() => {});
+        triggerToast('❌ تعذر تسجيل الدين في دفتر الديون');
+        return false;
+      }
+      finPending = finPending || debtOk.pending;
+      depId = newDebt.id;
+    }
+
     // 2. Delete the repair ticket from Firebase to save free-tier database storage
     const delOk = await putWithOutbox(`/repairs/${id}.json`, null, undefined, depId);
     if (!delOk.success) {
@@ -3951,12 +4016,35 @@ export default function App() {
       if (newIncome) putWithOutbox(`/otherIncome/${newIncome.id}.json`, null).catch(() => {});
       if (removedIncome) putWithOutbox(`/otherIncome/${removedIncome.id}.json`, removedIncome).catch(() => {});
       if (refundExpense) putWithOutbox(`/expenses/${refundExpense.id}.json`, null).catch(() => {});
+      if (newDebt) putWithOutbox(`/debts/${newDebt.id}.json`, null).catch(() => {});
       triggerToast('❌ تعذر إتمام التسليم وحذف السجل من قاعدة البيانات');
       return false;
     }
 
     const pending = finPending || delOk.pending;
-    if (refundPrepaid && prevPaid > 0) {
+    if (newDebt) {
+      const owedAmt = Math.max(0, roundTND(newDebt.amount - newDebt.paid));
+      logAudit(
+        'sale',
+        `تسليم صيانة بدين على ${newDebt.customerName}: ${newDebt.note} (المتبقي: ${owedAmt.toFixed(3)} د.ت)${newDebt.dueDate ? ` — أجل الخلاص: ${newDebt.dueDate}` : ''}`
+      );
+      if (owedAmt > 0.001) {
+        triggerTelegramDebtNotification(
+          newDebt.customerName,
+          owedAmt,
+          newDebt.note,
+          newDebt.customerPhone,
+          newDebt.dueDate
+        );
+      }
+      triggerToast(
+        pending
+          ? `⏳ تم تسليم الهاتف وتسجيل دين (${owedAmt.toFixed(3)} د.ت) محلياً للمزامنة`
+          : newDebt.paid > 0
+            ? `✅ تم التسليم، قبض ${newDebt.paid.toFixed(3)} د.ت وتسجيل ${owedAmt.toFixed(3)} د.ت ديناً على ${newDebt.customerName}`
+            : `✅ تم التسليم وتسجيل دين ${owedAmt.toFixed(3)} د.ت على ${newDebt.customerName} وحذف الهاتف`
+      );
+    } else if (refundPrepaid && prevPaid > 0) {
       triggerToast(
         pending
           ? `⏳ تم إرجاع الهاتف وتسجيل رد ${prevPaid.toFixed(3)} د.ت محلياً للمزامنة`
@@ -5937,8 +6025,12 @@ export default function App() {
     []
   );
   const stableOnDeliverRepair = useCallback(
-    (id: string, price: number, refundPrepaid?: boolean) =>
-      repairHandlersRef.current.handleDeliverRepair(id, price, refundPrepaid),
+    (
+      id: string,
+      price: number,
+      refundPrepaid?: boolean,
+      debtPayload?: DeliverRepairDebtPayload
+    ) => repairHandlersRef.current.handleDeliverRepair(id, price, refundPrepaid, debtPayload),
     []
   );
   const stableOnDeleteRepair = useCallback(
@@ -8551,6 +8643,7 @@ export default function App() {
             {currentTab === 'repairs' && (
               <RepairsTab
                 repairs={repairs}
+                groupedCustomerDebts={groupedCustomerDebts}
                 currentRole={currentRole}
                 onAddRepair={stableOnAddRepair}
                 onUpdateRepair={stableOnUpdateRepair}
