@@ -35,7 +35,7 @@ import { ShiftHandoverModal } from './components/ShiftHandoverModal';
 import { PayDebtModal, PayDebtModalTarget } from './components/PayDebtModal';
 import { DebtsTab } from './components/DebtsTab';
 import { RepairsTab, AddRepairPayload, DeliverRepairDebtPayload } from './components/RepairsTab';
-import { SuppliersTab, AddSupplierDebtPayload, PaySupplierDebtPayload } from './components/SuppliersTab';
+import { SuppliersTab, AddSupplierDebtPayload, PaySupplierDebtPayload, formatSupplierAmount } from './components/SuppliersTab';
 import { SmartDateInput, DUE_DATE_PRESETS, addDaysISO } from './components/SmartDateInput';
 import { findSimilarProducts, recordLearningDecision, SimilarityResult } from './utils/productSimilarity';
 import { 
@@ -4197,7 +4197,7 @@ export default function App() {
 
     logAudit(
       'edit',
-      `تسجيل دين فورنيسور (${cleanName}): ${totalAmt.toFixed(3)} د.ت${downAmt > 0 ? ` • تسبيق: ${downAmt.toFixed(3)} د.ت` : ''}`
+      `تسجيل دين فورنيسور (${cleanName}): ${formatSupplierAmount(totalAmt)} د.ت${downAmt > 0 ? ` • تسبيق: ${formatSupplierAmount(downAmt)} د.ت` : ''}`
     );
     triggerToast(
       ok.pending
@@ -4266,11 +4266,11 @@ export default function App() {
       return false;
     }
 
-    logAudit('edit', `تسديد للفورنيسور ${payload.supplierName}: ${actualPaidTotal.toFixed(3)} د.ت`);
+    logAudit('edit', `تسديد للفورنيسور ${payload.supplierName}: ${formatSupplierAmount(actualPaidTotal)} د.ت`);
     triggerToast(
       patchRes.pending
         ? '⏳ تم تسجيل التسديد محلياً وسيُزامن لاحقاً'
-        : `✅ تم تسديد ${actualPaidTotal.toFixed(3)} د.ت للفورنيسور ${payload.supplierName}`
+        : `✅ تم طرح ${formatSupplierAmount(actualPaidTotal)} د.ت من حساب ${payload.supplierName}`
     );
     return true;
   };
@@ -4306,7 +4306,7 @@ export default function App() {
   const handleDeleteSupplierDebt = async (debtId: string): Promise<void> => {
     const target = supplierDebts.find(d => d.id === debtId);
     if (!target) return;
-    if (!await promptAndVerifyPin(`هل ترغب فعلاً بحذف دين الفورنيسور "${target.supplierName}" (${target.amount.toFixed(3)} د.ت)؟`)) return;
+    if (!await promptAndVerifyPin(`هل ترغب فعلاً بحذف دين الفورنيسور "${target.supplierName}" (${formatSupplierAmount(target.amount)} د.ت)؟`)) return;
 
     const prevDebts = supplierDebts;
     setSupplierDebts(prev => prev.filter(d => d.id !== debtId));
@@ -4316,7 +4316,7 @@ export default function App() {
       triggerToast('❌ فشل حذف السجل، تم التراجع');
       return;
     }
-    logAudit('delete', `حذف دين فورنيسور "${target.supplierName}" (${target.amount.toFixed(3)} د.ت)`);
+    logAudit('delete', `حذف دين فورنيسور "${target.supplierName}" (${formatSupplierAmount(target.amount)} د.ت)`);
     triggerToast(ok.pending ? '⏳ تم حذف السجل محلياً وسيُزامن لاحقاً' : '✅ تم حذف دين الفورنيسور');
   };
 
@@ -6929,7 +6929,7 @@ export default function App() {
                       🏢 ديون الفورنيسارات
                     </span>
                     <div className="font-mono text-2xl font-black mt-1 text-indigo-900">
-                      {totalSupplierOwed.toFixed(3)} د.ت
+                      <span dir="ltr">{formatSupplierAmount(totalSupplierOwed)}</span> د.ت
                     </div>
                     <div className="text-[10px] font-bold border-t pt-1 mt-1 text-indigo-700 border-indigo-200/60">
                       اضغط لإدارة حسابات المزوّدين

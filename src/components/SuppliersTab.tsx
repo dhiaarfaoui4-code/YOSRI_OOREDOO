@@ -63,6 +63,18 @@ function roundTND3(val: number): number {
   return Math.round(val * 1000) / 1000;
 }
 
+export function formatSupplierAmount(val: number): string {
+  const n = Math.round((Number(val) || 0) * 1000) / 1000;
+  const [intPart, decPart] = n.toString().split('.');
+  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return decPart ? `${formattedInt}.${decPart}` : formattedInt;
+}
+
+function formatInputPlain(val: number): string {
+  const n = roundTND3(val);
+  return String(n);
+}
+
 function normalizeSupplierKey(name: string): string {
   return (name || '')
     .normalize('NFD')
@@ -404,7 +416,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
       maxAmount: group.totalRemaining,
       subtitle: `${group.openDebts.length} ${group.openDebts.length === 1 ? 'فاتورة مفتوحة' : 'فواتير مفتوحة'}`
     });
-    setPayAmountInput(group.totalRemaining.toFixed(3));
+    setPayAmountInput(formatInputPlain(group.totalRemaining));
     setPayNoteInput('');
     setPayError('');
   };
@@ -418,7 +430,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
       maxAmount: rem,
       subtitle: debt.note ? debt.note : `فاتورة بتاريخ ${formatDateTN(debt.date)}`
     });
-    setPayAmountInput(rem.toFixed(3));
+    setPayAmountInput(formatInputPlain(rem));
     setPayNoteInput('');
     setPayError('');
   };
@@ -433,7 +445,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
       return;
     }
     if (amt > payTarget.maxAmount + 0.001) {
-      setPayError(`المبلغ يتجاوز الباقي (${payTarget.maxAmount.toFixed(3)} د.ت)`);
+      setPayError(`المبلغ يتجاوز الباقي (${formatSupplierAmount(payTarget.maxAmount)} د.ت)`);
       return;
     }
 
@@ -508,8 +520,8 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
               <span>التاريخ: {formatDateTN(debt.date)}</span>
               {!isSettled && <span>• منذ {getDaysElapsed(debt.date)} يوم</span>}
               {debt.paid > 0 && (
-                <span className="font-mono text-green-700 dark:text-green-400 font-bold">
-                  • دُفع: {debt.paid.toFixed(3)} / {debt.amount.toFixed(3)} د.ت
+                <span className="font-mono text-green-700 dark:text-green-400 font-bold" dir="ltr">
+                  • دُفع: {formatSupplierAmount(debt.paid)} / {formatSupplierAmount(debt.amount)} د.ت
                 </span>
               )}
             </div>
@@ -517,7 +529,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
 
           <div className="text-left shrink-0">
             <div className={`font-mono font-black text-sm tabular-nums ${isSettled ? 'text-green-700 dark:text-green-400' : 'text-stone-900 dark:text-stone-100'}`}>
-              {isSettled ? `${debt.amount.toFixed(3)} د.ت` : `${rem.toFixed(3)} د.ت`}
+              <span dir="ltr">{isSettled ? formatSupplierAmount(debt.amount) : formatSupplierAmount(rem)}</span> د.ت
             </div>
             <div className="text-[9px] text-stone-500 dark:text-stone-400 font-bold">
               {isSettled ? 'إجمالي الفاتورة' : 'المتبقي عليه'}
@@ -576,7 +588,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                   {p.note && <span className="font-bold text-stone-800 dark:text-stone-200">• {p.note}</span>}
                 </div>
                 <span className="font-mono font-black text-green-700 dark:text-green-400">
-                  {p.amount.toFixed(3)} د.ت
+                  <span dir="ltr">{formatSupplierAmount(p.amount)}</span> د.ت
                 </span>
               </div>
             ))}
@@ -594,7 +606,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
           <div>
             <span className="text-[11px] text-amber-400 font-bold block">إجمالي ما يطلبونك الفورنيسارات</span>
             <div className="font-mono text-2xl font-black text-white mt-0.5 tabular-nums">
-              {stats.totalRemainingAll.toFixed(3)} <span className="text-sm text-amber-300">د.ت</span>
+              <span dir="ltr">{formatSupplierAmount(stats.totalRemainingAll)}</span> <span className="text-sm text-amber-300">د.ت</span>
             </div>
           </div>
           <div className="p-2.5 bg-amber-400/15 text-amber-400 rounded-xl">
@@ -663,8 +675,8 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                     >
                       <span>{sug.supplierName}</span>
                       {sug.totalRemaining > 0 && (
-                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">
-                          ({sug.totalRemaining.toFixed(3)})
+                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400" dir="ltr">
+                          ({formatSupplierAmount(sug.totalRemaining)})
                         </span>
                       )}
                     </button>
@@ -686,49 +698,56 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-0.5 font-medium">
-                  مبلغ الفاتورة (د.ت)
-                </label>
-                <input
-                  ref={amountRef}
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  placeholder="0.000"
-                  value={amountInput}
-                  onChange={e => {
-                    setAmountInput(e.target.value);
-                    setFormError('');
-                  }}
-                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs font-mono font-bold text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                />
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-0.5 font-medium">
+                    مبلغ الفاتورة (بالدينار)
+                  </label>
+                  <input
+                    ref={amountRef}
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="مثال: 960"
+                    value={amountInput}
+                    onChange={e => {
+                      setAmountInput(e.target.value);
+                      setFormError('');
+                    }}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs font-mono font-bold text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-0.5 font-medium">
+                    تسبيق الآن (اختياري)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="مثال: 200"
+                    value={downPaymentInput}
+                    onChange={e => {
+                      setDownPaymentInput(e.target.value);
+                      setFormError('');
+                    }}
+                    className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs font-mono text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[10px] text-stone-500 dark:text-stone-400 mb-0.5 font-medium">
-                  تسبيق الآن (اختياري)
-                </label>
-                <input
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  placeholder="0.000"
-                  value={downPaymentInput}
-                  onChange={e => {
-                    setDownPaymentInput(e.target.value);
-                    setFormError('');
-                  }}
-                  className="w-full bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 px-3 py-2 rounded-xl text-xs font-mono text-stone-800 dark:text-stone-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                />
-              </div>
+              {Number.isFinite(parsedAmount) && parsedAmount > 0 && !(Number.isFinite(parsedDown) && parsedDown > 0) && (
+                <p className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 px-1">
+                  المبلغ: <span className="font-mono font-black" dir="ltr">{formatSupplierAmount(parsedAmount)}</span> دينار
+                </p>
+              )}
             </div>
 
             {Number.isFinite(parsedDown) && parsedDown > 0 && Number.isFinite(parsedAmount) && parsedAmount > 0 && (
               <div className="bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/60 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
                 <span className="text-indigo-900 dark:text-indigo-200 font-bold">المتبقي دين للفورنيسور:</span>
                 <span className="font-mono font-black text-indigo-800 dark:text-indigo-300 tabular-nums">
-                  {previewRemaining.toFixed(3)} د.ت
+                  <span dir="ltr">{formatSupplierAmount(previewRemaining)}</span> دينار
                 </span>
               </div>
             )}
@@ -905,7 +924,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                             <span>أقدم فاتورة: {formatDateTN(group.oldestDate)}</span>
                             {group.totalPaid > 0 && (
                               <span className="font-mono font-bold text-green-700 dark:text-green-400">
-                                مدفوع: {group.totalPaid.toFixed(3)} د.ت
+                                مدفوع: <span dir="ltr">{formatSupplierAmount(group.totalPaid)}</span> د.ت
                               </span>
                             )}
                           </div>
@@ -913,7 +932,7 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
 
                         <div className="text-left shrink-0">
                           <div className="font-mono font-black text-xl tabular-nums leading-none text-stone-900 dark:text-stone-100">
-                            {group.totalRemaining.toFixed(3)} <span className="text-xs">د.ت</span>
+                            <span dir="ltr">{formatSupplierAmount(group.totalRemaining)}</span> <span className="text-xs">د.ت</span>
                           </div>
                           <div className="text-[10px] text-stone-500 dark:text-stone-400 font-bold mt-0.5">
                             يسالني المتبقي
@@ -1040,24 +1059,24 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
               <div className="bg-stone-50 dark:bg-stone-800 rounded-xl p-3 flex items-center justify-between text-xs">
                 <span className="text-stone-600 dark:text-stone-300 font-bold">المتبقي الحالي:</span>
                 <span className="font-mono font-black text-base text-indigo-800 dark:text-indigo-300 tabular-nums">
-                  {payTarget.maxAmount.toFixed(3)} د.ت
+                  <span dir="ltr">{formatSupplierAmount(payTarget.maxAmount)}</span> د.ت
                 </span>
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-bold text-stone-600 dark:text-stone-300">المبلغ المدفوع (د.ت)</label>
+                  <label className="text-[11px] font-bold text-stone-600 dark:text-stone-300">المبلغ المدفوع (بالدينار)</label>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setPayAmountInput(roundTND3(payTarget.maxAmount / 2).toFixed(3))}
+                      onClick={() => setPayAmountInput(formatInputPlain(payTarget.maxAmount / 2))}
                       className="text-[10px] font-bold bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 text-stone-700 dark:text-stone-300 px-2 py-0.5 rounded-lg cursor-pointer"
                     >
                       النصف
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPayAmountInput(payTarget.maxAmount.toFixed(3))}
+                      onClick={() => setPayAmountInput(formatInputPlain(payTarget.maxAmount))}
                       className="text-[10px] font-bold bg-green-100 hover:bg-green-200 text-green-900 px-2 py-0.5 rounded-lg cursor-pointer"
                     >
                       سداد كامل
@@ -1066,9 +1085,10 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                 </div>
                 <input
                   type="number"
-                  step="0.001"
+                  step="any"
                   min="0.001"
                   max={payTarget.maxAmount}
+                  placeholder="مثال: 500"
                   value={payAmountInput}
                   onChange={e => {
                     setPayAmountInput(e.target.value);
@@ -1098,9 +1118,11 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                 const after = Math.max(0, roundTND3(payTarget.maxAmount - pAmt));
                 return (
                   <div className="bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800/60 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-green-900 dark:text-green-200">الباقي بعد الطرح:</span>
+                    <span className="font-bold text-green-900 dark:text-green-200">
+                      بعد طرح <span className="font-mono font-black" dir="ltr">{formatSupplierAmount(pAmt)}</span> ← الباقي:
+                    </span>
                     <span className="font-mono font-black text-green-800 dark:text-green-300 tabular-nums">
-                      {after.toFixed(3)} د.ت
+                      <span dir="ltr">{formatSupplierAmount(after)}</span> د.ت
                     </span>
                   </div>
                 );
@@ -1229,19 +1251,19 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
               <div className="bg-stone-50 dark:bg-stone-800 rounded-xl p-3 flex items-center justify-between text-xs">
                 <span className="text-stone-600 dark:text-stone-300 font-bold">يسالني حالياً:</span>
                 <span className="font-mono font-black text-base text-stone-900 dark:text-stone-100 tabular-nums">
-                  {quickAddTarget.totalRemaining.toFixed(3)} د.ت
+                  <span dir="ltr">{formatSupplierAmount(quickAddTarget.totalRemaining)}</span> د.ت
                 </span>
               </div>
 
               <div>
                 <label className="block text-[11px] font-bold text-stone-600 dark:text-stone-300 mb-1">
-                  مبلغ البضاعة الجديدة (د.ت)
+                  مبلغ البضاعة الجديدة (بالدينار)
                 </label>
                 <input
                   type="number"
-                  step="0.001"
+                  step="any"
                   min="0.001"
-                  placeholder="0.000"
+                  placeholder="مثال: 960 أو 4000"
                   value={quickAddAmount}
                   onChange={e => {
                     setQuickAddAmount(e.target.value);
@@ -1271,9 +1293,11 @@ export const SuppliersTab: React.FC<SuppliersTabProps> = ({
                 const nextTotal = roundTND3(quickAddTarget.totalRemaining + addAmt);
                 return (
                   <div className="bg-indigo-50 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/60 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-indigo-900 dark:text-indigo-200">المجموع الجديد عليه:</span>
+                    <span className="font-bold text-indigo-900 dark:text-indigo-200">
+                      بعد زيادة <span className="font-mono font-black" dir="ltr">{formatSupplierAmount(addAmt)}</span> ← المجموع:
+                    </span>
                     <span className="font-mono font-black text-indigo-800 dark:text-indigo-300 tabular-nums">
-                      {nextTotal.toFixed(3)} د.ت
+                      <span dir="ltr">{formatSupplierAmount(nextTotal)}</span> د.ت
                     </span>
                   </div>
                 );
